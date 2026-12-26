@@ -8,6 +8,42 @@ import { bladePose, leafPhase, receiver } from '../src/blade.js'
 import { dewPass } from '../src/droplets.js'
 import { courtyard } from '../src/courtyard.js'
 import { framing } from '../src/camera.js'
+import { ribs } from '../src/tissue.js'
+
+test('each blade carries its own vessels and moisture as slack is taken up and restored on rewind', () => {
+  const n = new Night()
+  const petals = n.world.blooms[0].petals.slice(13, 17)
+  const map = ribs(petals)
+  const { data, width, height } = map.image
+  const area = width * height
+  assert.equal(data.length, petals.length * area)
+  for (let i = 0; i < petals.length; i++) {
+    const layer = data.subarray(i * area, (i + 1) * area)
+    assert.deepEqual(layer, ribs([petals[i]]).image.data)
+    assert.ok(layer.some((v) => v > 180))
+    if (i) assert.notDeepEqual(layer, data.subarray(0, area))
+  }
+  const texture = new Texture()
+  const flower = createFlower(new Scene(), { silk: texture, pollen: texture }, false, n.seed, {
+    reserve() {},
+    put() {},
+  })
+  const { tissue, epidermis } = flower.petals.model.geometry.attributes
+  const k = (14 * (ROWS + 1) + 26) * (COLS + 1)
+  const skin = epidermis.array.slice(k * 4, (k + COLS + 1) * 4)
+  assert.equal(epidermis.getX(k), 14)
+  assert.notEqual(epidermis.getY(k), epidermis.getY(k + 4))
+  function stretch(t) {
+    const p = sample(n.seek(t * FPS))
+    flower.update(p.flowers[0])
+    assert.deepEqual(epidermis.array.subarray(k * 4, (k + COLS + 1) * 4), skin)
+    return tissue.getW(k + 2)
+  }
+  const bud = stretch(6),
+    opening = stretch(32)
+  assert.ok(opening > bud && stretch(64) > opening)
+  assert.equal(stretch(32), opening)
+})
 
 test('the bud releases adjacent petals and the blades recover after a gust', () => {
   const calm = new Night(),

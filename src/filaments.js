@@ -2,6 +2,7 @@ import * as T from 'three'
 import {
   ANTHER,
   ANTHER_OFFSET,
+  lip,
   STIGMA,
   COAT,
   V,
@@ -90,14 +91,17 @@ export function filamentBed(core, rng, second, pollen, ivory) {
   const ledge = second
     ? [V(1.44, 0.41, 5.8), V(-0.71, -0.14, 5.83)]
     : [V(1.41, -1.39, 5.55), V(2.14, -1.66, 6.28), V(2.98, -1.86, 5.83), V(3.24, -1.06, 5.58)]
-  const antherShape = new T.SphereGeometry(1, 22, 14)
+  const antherShape = new T.SphereGeometry(1, 28, 17)
   const shell = antherShape.attributes.position
   for (let j = 0; j < shell.count; j++) {
     const x = shell.getX(j),
       y = shell.getY(j),
       z = shell.getZ(j)
-    const ridge = 0.81 + 0.2 * smooth(0, 0.48, Math.abs(x))
-    shell.setXYZ(j, x * (1 + 0.14 * sin(y * 3.6)), y, z * ridge)
+    // Put the groove on the back. The exposed half is the same ellipsoid
+    // the pollen patch sits on, including at the shoulders of the anther.
+    const back = smooth(0.086, -0.29, z - x)
+    const ridge = 1 - back * 0.19 * smooth(0.48, 0, Math.abs(x))
+    shell.setXYZ(j, x * (1 + back * 0.14 * sin(y * 3.6)), y, z * ridge)
   }
   antherShape.computeVertexNormals()
   const anthers = instances(core, yellow, count, antherShape)
@@ -145,12 +149,10 @@ export function filamentBed(core, rng, second, pollen, ivory) {
       length: strand.parameters.path.getLength(),
       closed: -1,
     })
-    const direction = i
-      ? V(-sin(a + lean), cos(a + lean), (rng() - 0.5) * 1.9).normalize()
-      : V(1, -0.04, -0.22).normalize()
+    const direction = i ? V(-sin(a + lean), cos(a + lean), (rng() - 0.5) * 1.9).normalize() : lip.axis
     const q = new T.Quaternion().setFromUnitVectors(up, direction)
-    const length = i ? 0.13 + 0.135 * rng() : 0.253
-    const radius = i ? 0.061 + 0.038 * rng() : 0.11
+    const length = i ? 0.13 + 0.135 * rng() : lip.length
+    const radius = i ? 0.061 + 0.038 * rng() : lip.radius
     Object.assign(strands[i], { axis: direction, r: radius, h: length, load: 0 })
     const tint = color(0xffedc4).lerp(color(0xfffffc), rng())
     instance(anthers, i, tip, radius, length, radius, q, tint)

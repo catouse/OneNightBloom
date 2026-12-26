@@ -35,6 +35,30 @@ function depthOffset(shot, target) {
   return shot.center.clone().sub(target).dot(towardLens)
 }
 
+// Interpolate the same triangle on subsequent frames. A world-space point
+// alone would stay behind when a petal opens or a loaded filament bends.
+function surfaceLock(hit) {
+  const { object, instanceId, face, barycoord, point } = hit
+  if (!object || !face || !barycoord) return () => point
+  const geometry = object.geometry
+  const tri = new T.Triangle()
+  const matrix = new T.Matrix4()
+  const p = V()
+  return () => {
+    if (geometry !== object.geometry || !object.visible) return
+    tri.setFromAttributeAndIndices(geometry.attributes.position, face.a, face.b, face.c)
+    p.copy(tri.a)
+      .multiplyScalar(barycoord.x)
+      .addScaledVector(tri.b, barycoord.y)
+      .addScaledVector(tri.c, barycoord.z)
+    if (instanceId != null) {
+      object.getMatrixAt(instanceId, matrix)
+      p.applyMatrix4(matrix)
+    }
+    return object.localToWorld(p)
+  }
+}
+
 // The default tracking shot follows the exposed lip. For grains deeper in
 // the cluster, lean sideways around nearby grains as the lens closes in.
 function clearNeighbors(shot, p, grains, target) {
@@ -62,12 +86,12 @@ function clearNeighbors(shot, p, grains, target) {
   // At the donor the underside of the moth is overhead. Favour a lateral
   // sidestep rather than tilting the lens up into the approaching scales.
   if (shot.pitch > -0.2) lean.y *= smooth(0.09, -0.2, shot.pitch)
-  axis.addScaledVector(lean.clampLength(0, 0.235), close).normalize()
+  axis.addScaledVector(lean.clampLength(0, 0.39), close).normalize()
   if (landing) {
-    // Seen through the gap between the two folded legs, a grain on the
-    // inside of the brush stays visible as the moth rocks while feeding.
+    // The sheltered side of a cluster is visible through the gap between
+    // the folded legs. Stay inside the gap as the thorax rocks.
     const site = shot.center.clone().sub(m.pos).applyQuaternion(m.q.clone().invert())
-    const between = onMoth(m, V(0.24, -0.88, 0.67))
+    const between = onMoth(m, V(0.45, -0.936, 0.67))
       .sub(shot.center)
       .normalize()
     axis.lerp(between, landing * smooth(0.15, 0.04, site.z)).normalize()
@@ -122,18 +146,30 @@ export function framing(mode, p, w, aspect, garden, dew, selected = 0) {
     const turn = crossing * smooth(0.02, 0.32, heading.z) * (1 - smooth(0.6, 0.83, heading.z)) * (1 - after)
     // Ease around the supporting leg as the moth lifts off the receiving flower.
     const release = deposit ? nearLobe * smooth(2.8, 5.7, p.t - deposit / FPS) : 0
+    // Look under the swept scales while the moth is turning away. On
+    // departure keep the lens on the exposed flank of the wet cluster.
+    const underside = deposit ? 0 : crossing * smooth(0.42, 0.83, heading.z) * (1 - approach)
     const pitch =
-      0.104 * release -
+      0.132 * release -
       0.083 * turn +
       0.222 * nearAnther -
       0.041 * nearLobe -
       0.12 -
+      0.286 * underside -
       0.45 * crossing * (0.76 + 0.24 * behind) * (1 - after) +
       0.1 * after +
       0.22 * returning
     const yaw =
-      mix(-0.24, -0.1, crossing) + 0.29 * returning - 0.76 * nearLobe + 0.455 * release + 0.021 * nearAnther
+      mix(-0.24, -0.1, crossing) +
+      0.29 * returning -
+      0.76 * nearLobe +
+      0.51 * release +
+      0.021 * nearAnther -
+      (deposit ? 0.37 * (1 - nearLobe) : 0)
     const shot = view(pos, distance, yaw, pitch, distance * mix(0.049, 0.092, flight))
+    // Magnify optically at the contact. The grains keep their actual sizes
+    // and the lens stays on the clear side of the foreleg.
+    shot.zoom = mix(clamp((0.029 * distance) / grain.radius, 1.62, 2.18), 1, smooth(1.56, 6.7, distance))
     if (selected) clearNeighbors(shot, p, w.pollen, grain)
     // Rack from the dehiscent lip to the coat to the wet lobe. Weight the
     // actual approach and withdrawal, not a scheduled arrival time.
@@ -145,7 +181,7 @@ export function framing(mode, p, w, aspect, garden, dew, selected = 0) {
     const atLobe = depthOffset(shot, lobe) - 0.083 * p.flowers[1].scale
     const transfer = deposit ? smooth(0, 0.68, p.t - deposit / FPS) : 0
     const target = mix(mix(face, atLip, nearAnther * 0.7), atLobe, nearLobe * 0.5 + 0.32 * transfer)
-    const tolerance = Math.min(shot.spread * 0.57, grain.radius * 1.45)
+    const tolerance = Math.min((shot.spread * 0.57) / shot.zoom ** 0.85, grain.radius * 0.76)
     shot.focusOffset = clamp(target, face - tolerance, face + tolerance)
     if (grain.released === null) return shot
     const age = p.t - grain.released / FPS
@@ -259,6 +295,7 @@ export class Viewer {
   go(mode, instant = false, rate = 1, grain = 0) {
     const nearby = mode === 'pollen' && this.mode === mode
     this.mode = mode
+    this.lock = null
     this.grain = grain
     this.lastTime = null
     this.zoomFactor = 1
@@ -270,11 +307,22 @@ export class Viewer {
     const c = this.camera
     const end =
       this.mode === 'manual' ? this.manual : framing(this.mode, p, w, c.aspect, this.garden, this.dew, this.grain)
+    if (this.mode === 'manual' && this.lock) {
+      const subject = this.lock()
+      if (subject) {
+        const offset = depthOffset(end, subject)
+        const lateral = subject.distanceToSquared(end.center) - offset * offset
+        const distance = end.distance + offset
+        if (distance > 0.12 && lateral < ((0.59 * distance) / end.zoom) ** 2) end.focusOffset = offset
+        else this.lock = null
+      } else this.lock = null
+      if (!this.lock) end.focusOffset = 0
+    }
     if (this.mode !== 'manual') {
       if (this.mode !== 'home') {
         // Widen the lens in portrait. Moving the camera backwards puts it behind
         // the foreground foliage and hides the far flower during the crossing.
-        end.zoom = Math.min(1, c.aspect / 0.96) / this.zoomFactor
+        end.zoom *= Math.min(1, c.aspect / 0.96) / this.zoomFactor
         if (this.mode === 'pollen') {
           // At the highest magnification a single grain fills the depth of
           // field. Bias the rack toward its visible wall instead of its host.
@@ -364,7 +412,7 @@ export class Viewer {
         this.dew = { leaf: obj, drop }
       }
       const grain = hit.object.userData.grainIndices?.[hit.instanceId] ?? obj?.userData.activeGrain
-      return { point: hit.point, subject, grain }
+      return { ...hit, subject, grain }
     }
     return {}
   }
@@ -375,6 +423,35 @@ export class Viewer {
     this.initialYaw = this.manual.yaw
     this.mode = 'manual'
     this.select('manual')
+  }
+  // A centre ray can go straight between two filaments. Meter a small
+  // cross around it, restricted to the flower already under the pointer.
+  focusAt(x, y) {
+    const hit = this.pick(x, y)
+    if (!['first', 'second', 'core', 'secondCore'].includes(hit.subject)) return hit
+    let flower = hit.object
+    while (flower && !['first', 'second'].includes(flower.userData.subject)) flower = flower.parent
+    const core = flower?.children.find((o) => o.userData.subject === 'core' || o.userData.subject === 'secondCore')
+    if (!core) return hit
+    const rect = this.canvas.getBoundingClientRect()
+    let front = hit
+    const unit = Math.min(6, rect.width * 0.012)
+    const pos = new T.Vector2()
+    // Tiny dust and papillae are pickable on axis. Meter their supporting
+    // anthers and style in the periphery, avoiding thousands of extra rays.
+    const targets = core.children.filter((o) => o.visible && (!o.isInstancedMesh || o.count < 256))
+    for (const [u, v] of [
+      [-unit, 0],
+      [unit, 0],
+      [0, -unit],
+      [0, unit],
+    ]) {
+      pos.set((2 * (x + u - rect.left)) / rect.width - 1, 1 - (2 * (y + v - rect.top)) / rect.height)
+      this.ray.setFromCamera(pos, this.camera)
+      const near = this.ray.intersectObjects(targets, false).find(visibleHit)
+      if (near && near.distance < front.distance - this.frame.spread * 0.16) front = near
+    }
+    return front
   }
   rotate(x, y) {
     if (!this.frame) return
@@ -396,8 +473,11 @@ export class Viewer {
       const v = this.manual
       const near = clamp(v.distance * factor, 0.62, Math.max(73, 55 / this.camera.aspect))
       if (factor < 1) {
-        const { point } = this.pick(x, y)
-        if (point) v.center.lerp(point, clamp(1 - near / v.distance))
+        const hit = this.focusAt(x, y)
+        if (hit.point) {
+          v.center.lerp(hit.point, clamp(1 - near / v.distance))
+          this.lock = surfaceLock(hit)
+        }
       }
       v.focusOffset *= near / v.distance
       v.distance = near

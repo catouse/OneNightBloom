@@ -1,6 +1,7 @@
 import {
   ANTHER,
   ANTHER_OFFSET,
+  lip,
   LOBE,
   FPS,
   GRAINS,
@@ -16,7 +17,7 @@ import {
 import { bladePose, catchers, leafContact } from './blade.js'
 
 const { sin, cos, sqrt, hypot } = Math
-const along = V(1, -0.04, -0.22).normalize()
+const along = lip.axis
 const vertical = V(0, 1, 0)
 const transverse = V().crossVectors(along, vertical).normalize()
 const up = V().crossVectors(transverse, along)
@@ -29,19 +30,37 @@ export function pollenPatch(seed) {
   const rng = random(seed + 338)
   const grains = []
   for (let i = 0; i < GRAINS; i++) {
-    const radius = i ? 0.009 + 0.01 * rng() : 0.046
+    const radius = i ? 0.0115 + 0.007 * rng() : 0.022
     let local = ANTHER.clone()
     if (i) {
-      do {
-        const x = 1.86 * rng() - 0.93,
+      // Loose pockets of grains follow the lip. Try to seat a neighbour
+      // against an existing grain before scattering on bare anther tissue.
+      const host = i % 3 === 2 ? grains[i - 1] : i % 3 === 0 ? grains[i - 2] : null
+      const base = host && host.local.clone().sub(antherCenter)
+      for (let attempt = 0; ; attempt++) {
+        let x, angle
+        const close = host && attempt < 7
+        if (close) {
+          const a = rng() * Math.PI * 2
+          const d = radius + host.radius + 0.002 + rng() * 0.004
+          // Use the common packing ellipse for azimuth. The actual two
+          // radii determine the separation and the height of each centre.
+          x = base.dot(along) / (lip.length + host.radius) + (cos(a) * d) / (lip.length + 0.019)
+          angle = Math.atan2(base.dot(transverse), base.dot(up)) + (sin(a) * d) / (lip.radius + 0.012)
+          if (Math.abs(x) > 0.95 || angle < -0.58 || angle > 1.87) continue
+        } else {
+          x = 1.86 * rng() - 0.93
           angle = rng() * 2.32 - 0.47
-        const r = (0.107 + radius * 0.72) * sqrt(1 - x * x)
-        local = antherCenter
-          .clone()
-          .addScaledVector(along, (0.253 + radius) * x)
+        }
+        const r = (lip.radius + radius * 0.72) * sqrt(1 - x * x)
+        local
+          .copy(antherCenter)
+          .addScaledVector(along, (lip.length + radius) * x)
           .addScaledVector(up, r * cos(angle))
           .addScaledVector(transverse, r * sin(angle))
-      } while (grains.some((g) => local.distanceTo(g.local) < radius + g.radius + 0.011))
+        if (close && local.distanceTo(host.local) > radius + host.radius + 0.008) continue
+        if (!grains.some((g) => local.distanceTo(g.local) < radius + g.radius + 0.002)) break
+      }
     }
     grains.push({
       id: i + 1,
@@ -103,7 +122,7 @@ function adhere(g, local, receiving, scale) {
     const gap = d.dot(normal) * (1 - 1 / Math.max(0.001, d.clone().divide(LOBE).length()))
     seat = clamp(0.83 * radius + 0.009 - gap, -0.016, 0.029)
   } else normal.multiply(V(0.57, 1, 1.043)).normalize()
-  const spin = (receiving ? -0.31 : 0.19) * (0.68 + g.tack * 0.53)
+  const spin = (receiving ? -0.36 : 0.25) * (0.68 + g.tack * 0.53)
   const tangent = V(1, -0.04, -0.22).projectOnPlane(normal).normalize()
   g.roll = { delta: tangent.multiplyScalar(spin * radius).addScaledVector(normal, seat), spin }
 }
@@ -117,7 +136,10 @@ function settle(g, step) {
 }
 
 export function resistance(g, receiving) {
-  return (receiving ? 0.46 + g.tack : 1.49 - g.tack) * (0.013 / g.radius)
+  // The area presented to a brush grows with the square of the radius.
+  // Wet papillae wick the grain sooner than the dry coat.
+  const area = (g.radius / 0.013) ** 2
+  return (receiving ? 0.67 * (0.46 + g.tack) : 1.49 - g.tack) / area
 }
 
 export function brush(w, p) {
@@ -141,8 +163,12 @@ export function brush(w, p) {
       g.dose *= 0.955
       continue
     }
-    const grip = receiving ? 1.28 - 0.57 * fiber : 0.54 + 0.72 * fiber
-    g.dose += (grip * smooth(0, 0.04, compression) * (1 - p.env.wind * 0.66)) / FPS
+    // A deeply embedded grain also touches the shorter undercoat.
+    const grip = receiving
+      ? 1.28 - 0.57 * fiber
+      : (0.54 + 0.72 * fiber) * (1 + 0.22 * smooth(0.046, 0.07, compression))
+    const depth = receiving ? 0.87 * g.radius : 0.04
+    g.dose += (grip * smooth(0, depth, compression) * (1 - p.env.wind * 0.66)) / FPS
     if (g.dose < resistance(g, receiving)) continue
     // Changing coordinates leaves the centre at the very same world point.
     if (receiving) g.shed = g.local.clone()
@@ -169,27 +195,35 @@ function keepApart(grains, p) {
   for (let j = 1; j < grains.length; j++) {
     const g = grains[j]
     if (g.place === 'air' || g.place === 'fallen') continue
-    for (let k = 0; k < j; k++) {
-      const other = grains[k]
-      const gap = g.radius + other.radius + 0.002
-      delta.subVectors(near[j], near[k])
-      if (delta.lengthSq() >= gap * gap) continue
-      const coat = g.place === 'coat'
-      const host = coat ? p.moth : p.flowers[g.place === 'anther' ? 0 : 1]
-      const scale = coat ? 1 : host.scale * host.core
-      const normal = g.local.clone()
-      if (coat) normal.multiply(V(0.57, 1, 1.043))
-      else if (g.place === 'anther') {
-        normal.sub(antherCenter).addScaledVector(along, -0.82 * normal.dot(along))
-      } else normal.sub(lobe).divide(LOBE).divide(LOBE)
-      normal.applyQuaternion(host.q).normalize()
-      const z = delta.dot(normal)
-      delta.projectOnPlane(normal)
-      const shift = sqrt(gap * gap - z * z) - delta.length()
-      delta.setLength(shift)
-      near[j].add(delta)
-      g.local.add(delta.applyQuaternion(host.q.clone().invert()).divideScalar(scale))
-      g.spin += shift / g.radius
+    // Project again when a second neighbour pushes us back into the first.
+    // Interleave sweep directions so a tight cluster can settle on both sides.
+    for (let pass = 0; pass < 5; pass++) {
+      let moved = false
+      for (let i = 0; i < j; i++) {
+        const k = pass % 2 ? i : j - 1 - i
+        const other = grains[k]
+        const gap = g.radius + other.radius + 0.002
+        delta.subVectors(near[j], near[k])
+        if (delta.lengthSq() >= gap * gap - 1e-10) continue
+        moved = true
+        const coat = g.place === 'coat'
+        const host = coat ? p.moth : p.flowers[g.place === 'anther' ? 0 : 1]
+        const scale = coat ? 1 : host.scale * host.core
+        const normal = g.local.clone()
+        if (coat) normal.multiply(V(0.57, 1, 1.043))
+        else if (g.place === 'anther') {
+          normal.sub(antherCenter).addScaledVector(along, -0.82 * normal.dot(along))
+        } else normal.sub(lobe).divide(LOBE).divide(LOBE)
+        normal.applyQuaternion(host.q).normalize()
+        const z = delta.dot(normal)
+        delta.projectOnPlane(normal)
+        const shift = sqrt(gap * gap - z * z) - delta.length()
+        delta.setLength(shift)
+        near[j].add(delta)
+        g.local.add(delta.applyQuaternion(host.q.clone().invert()).divideScalar(scale))
+        g.spin += shift / g.radius
+      }
+      if (!moved) break
     }
   }
 }
@@ -226,7 +260,7 @@ export function carry(w, p) {
     const press = fibers(g.local)
     const grip = 0.16 + press * 0.52 + 0.23 * g.tack
     const flow = wind * (1 - p.moth.support * 0.86)
-    const lift = flow * (1.44 - grip) * (0.016 / g.radius)
+    const lift = flow * (1.38 - grip) * (0.016 / g.radius) * (1.54 - g.tack)
     g.shear = Math.max(0, g.shear + (lift - grip * 0.78) / FPS)
     if (age < 0.12) continue
     const slip = ((flow * (1 - grip) + (1 - p.moth.support) * 0.025) * 0.044) / FPS
@@ -240,7 +274,7 @@ export function carry(w, p) {
       g.local.add(move)
       g.spin += slip / g.radius
     }
-    if (g.shear > 0.32 + g.patch * 0.46 + grip * 0.25) {
+    if (g.shear > 0.425 + g.patch * 0.244 + grip * 0.29 + g.tack * 0.1) {
       g.roll = null
       g.released = w.step
       g.shed = g.local.clone()

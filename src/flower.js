@@ -4,7 +4,7 @@ import { mesh, ellipsoid } from './geometry.js'
 import { stigma } from './stigma.js'
 import { filamentBed } from './filaments.js'
 import { petalMaterial } from './tissue.js'
-import { layout, waterPetal, sections, fold, vertex, trace, ROWS, COLS } from './petals.js'
+import { layout, waterPetal, sections, fold, vertex, trace, tension, ROWS, COLS } from './petals.js'
 
 const color = (v) => new T.Color(v)
 const { sin, cos, PI } = Math
@@ -91,10 +91,12 @@ function corolla(parent, silk, rng, second, dew) {
   const colors = new Float32Array(count * 3)
   const indices = []
   const tissue = new Float32Array(count * 4)
+  const epidermis = new Float32Array(count * 4)
   const striae = new Float32Array(count),
+    pleats = new Float32Array(count),
     transverse = new Float32Array(count)
   let k = 0
-  for (const petal of petals) {
+  for (const [id, petal] of petals.entries()) {
     const { j, phase, tint } = petal
     petal.lines = sections(petal, rows)
     const sepal = j === 0
@@ -111,12 +113,23 @@ function corolla(parent, silk, rng, second, dew) {
         const u = c / cols,
           x = u * 2 - 1,
           edge = Math.abs(x)
-        const { across, height } = fold(petal, line, x)
+        const { across, height, pleat } = fold(petal, line, x)
         transverse[k] = across
         striae[k] = height
-        tissue[4 * k] = edge ** 3 + (1 - edge ** 3) * smooth(0.81, 1, v)
+        pleats[k] = pleat
+        const lip = edge ** 3 + (1 - edge ** 3) * smooth(0.81, 1, v)
+        const patch =
+          0.42 * sin(5 * x + 13 * v + phase) +
+          0.34 * sin(11 * x - 25 * v + petal.a) +
+          0.24 * cos(18 * x + 36 * v + phase * 3)
+        const dry = smooth(0.58, 1, lip) * smooth(-0.41, 0.67, patch + 0.26 * warmth)
+        // Coordinates and moisture stay on the same piece of skin as it unfolds.
+        epidermis[4 * k] = id
+        epidermis[4 * k + 1] = clamp(0.74 + 0.12 * warmth + 0.21 * patch - 0.83 * dry)
+        epidermis[4 * k + 2] = density * (1 + 0.16 * patch + 0.074 * sin(phase + x * 15 + v * 7))
+        epidermis[4 * k + 3] = u
+        tissue[4 * k] = lip
         tissue[4 * k + 2] = phase
-        tissue[4 * k + 3] = density * (1 + 0.081 * sin(phase + x * 15 + v * 7))
         uv[k * 2] = 0.5 + 0.475 * x * (0.55 + 0.45 * s) + 0.017 * sin(phase)
         uv[k * 2 + 1] = v
         const col = base
@@ -137,13 +150,14 @@ function corolla(parent, silk, rng, second, dew) {
     }
   }
   geometry.setAttribute('tissue', new T.BufferAttribute(tissue, 4).setUsage(T.DynamicDrawUsage))
+  geometry.setAttribute('epidermis', new T.BufferAttribute(epidermis, 4))
   geometry.setAttribute('position', new T.BufferAttribute(positions, 3).setUsage(T.DynamicDrawUsage))
   geometry.setAttribute('normal', new T.BufferAttribute(normals, 3).setUsage(T.DynamicDrawUsage))
   geometry.setAttribute('color', new T.BufferAttribute(colors, 3))
   geometry.setAttribute('uv', new T.BufferAttribute(uv, 2))
   geometry.setIndex(indices)
   geometry.boundingSphere = new T.Sphere(V(0, 0, 1), 16.4)
-  const material = petalMaterial(silk, dew)
+  const material = petalMaterial(silk, dew, petals)
   const model = mesh(parent, geometry, material)
   const shade = shelter(petals, rows, cols, positions, tissue)
   let lastCanopy, lastRevision
@@ -159,8 +173,9 @@ function corolla(parent, silk, rng, second, dew) {
       trace(canopy.petals[i], age, flex, p.lines, (_, l, row) => {
         const pressed = l.s * pressure
         for (let k = l.k; k <= l.k + cols; k++) {
-          vertex(row, transverse[k], striae[k], point).toArray(positions, k * 3)
+          vertex(row, transverse[k], striae[k], point, pleats[k]).toArray(positions, k * 3)
           tissue[4 * k + 1] = pressed
+          tissue[4 * k + 3] = tension(row, transverse[k])
         }
       })
       bladeNormals(p.lines, cols, positions, normals)
@@ -187,7 +202,7 @@ const ivory = new T.MeshStandardMaterial({ color: 0xffdf8d, roughness: 0.55, emi
 
 function stamens(core, rng, second, pollen, silk, dew) {
   const bed = filamentBed(core, rng, second, pollen, ivory)
-  const { hairs, press } = stigma(core, rng, second, silk, dew)
+  const { hairs, press, film } = stigma(core, rng, second, silk, dew)
   ellipsoid(core, ivory, V(0, 0, -0.04), V(1, 1, 0.35))
   const throat = new T.MeshStandardMaterial({ color: 0xe4ab4c, roughness: 0.33, emissive: 0x492506 })
   const nectary = mesh(core, new T.TorusGeometry(0.62, 0.23, 13, 32), throat)
@@ -200,7 +215,7 @@ function stamens(core, rng, second, pollen, silk, dew) {
   })
   honey.onBeforeCompile = dew.wet
   const bead = ellipsoid(core, honey, NECTAR, V(0.22, 0.22, 0.22))
-  return { ...bed, hairs, press, bead }
+  return { ...bed, hairs, press, bead, film }
 }
 
 export function createFlower(scene, maps, second, seed, dew) {
@@ -212,7 +227,14 @@ export function createFlower(scene, maps, second, seed, dew) {
   group.userData.subject = second ? 'second' : 'first'
   core.userData.subject = second ? 'secondCore' : 'core'
   const petals = corolla(group, maps.silk, rng, second, dew)
-  const { tips, holds, dust, hairs, press, bead, unfurl } = stamens(core, rng, second, maps.pollen, maps.silk, dew)
+  const { tips, holds, dust, hairs, press, bead, film, unfurl } = stamens(
+    core,
+    rng,
+    second,
+    maps.pollen,
+    maps.silk,
+    dew
+  )
   const drops = []
   for (let i = 0; i < 13; i++) {
     const v = 0.28 + 0.51 * rng()
@@ -257,6 +279,7 @@ export function createFlower(scene, maps, second, seed, dew) {
     const distance = camera.position.distanceTo(group.position) / group.scale.x
     dust.visible = distance < 27
     hairs.visible = distance < 18
+    if (film) film.visible = hairs.visible
   }
   return { group, core, tips, holds, update, detail, petals }
 }

@@ -43,7 +43,7 @@ function groove(f, water, petal) {
     water.lines,
     (i, l, row) => {
       if (i < first - 2) return
-      const point = ({ across, height }) => vertex(row, across, height, V())
+      const point = ({ across, height, pleat }) => vertex(row, across, height, V(), pleat)
       sites[i] = { pos: point(l.center), lateral: point(l.right).sub(point(l.left)) }
     },
     last

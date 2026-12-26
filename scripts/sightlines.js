@@ -80,7 +80,7 @@ for (let i = (water ? 34 : 69) * FPS; i <= (water ? 52 : 120) * FPS; i += stride
   if (lastView) biggest = Math.max(biggest, (Math.abs(shot.distance - lastView.distance) * FPS) / stride)
   lastView = shot
   ray.set(pos, dest.sub(pos).normalize())
-  ray.far = distance - (water ? 0.77 * drop.r : 0.043)
+  ray.far = distance - (water ? 0.77 * drop.r : 0.91 * w.pollen[0].radius)
   ray.near = 0.01
   const hit = ray.intersectObjects(blockers, false).find(visibleHit)
   const bead = drops.find((d) => {

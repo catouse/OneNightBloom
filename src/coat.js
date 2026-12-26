@@ -1,11 +1,11 @@
 import * as T from 'three'
-import { ANTHER, ANTHER_OFFSET, STIGMA, STIGMA_OFFSET, V, FPS, inFlower, smooth } from './anatomy.js'
+import { ANTHER, ANTHER_OFFSET, STIGMA, STIGMA_OFFSET, V, FPS, inFlower, smooth, random } from './anatomy.js'
 import { mesh } from './geometry.js'
 import { resistance } from './pollen.js'
 
 const organs = [ANTHER.clone().sub(ANTHER_OFFSET), STIGMA.clone().sub(STIGMA_OFFSET)]
 const lengths = [0, 0.34, 0.68, 0.87, 1]
-export const shaftVertices = (lengths.length - 1) * 4 + 1
+export const shaftVertices = (lengths.length - 1) * 4 + 2
 const weights = lengths.map((t) => t ** 1.43)
 
 // Bind to real guard hairs on opposite sides of the pickup spot. Sorting
@@ -50,27 +50,58 @@ export function coat(parent, hairs, material) {
   const normals = new Float32Array(rest.length)
   const colors = new Float32Array(rest.length)
   const indices = []
+  const rng = random(517)
   const point = V(),
     tangent = V(),
     wide = V(),
     narrow = V()
   hairs.forEach(({ root, n, tip, width, col }, i) => {
-    // Elliptic shafts taper through four sections into a single free tip.
-    // A strand stays visible even when the viewer sees its narrow edge.
+    // A swept guard hair has its own twist and a slightly chipped or split
+    // margin. The long tine always ends at the simulated point of contact.
     tangent.subVectors(tip, root).normalize()
     wide.copy(width).projectOnPlane(tangent).normalize()
     narrow.crossVectors(tangent, wide)
     const base = i * shaftVertices
+    const split = rng() < 0.32
+    const twist = (rng() - 0.5) * 1.4
+    const bow = (rng() - 0.5) * 0.019
+    const lift = 0.002 + rng() * 0.009
+    const worn = 0.67 + 0.47 * rng()
+    const fork = base + shaftVertices - 2
+    const end = fork + 1
     lengths.forEach((t, j) => {
       const k = base + 4 * j
-      const end = t === 1
+      if (t === 1) {
+        tip.toArray(rest, end * 3)
+        point.copy(tip)
+        if (split) {
+          point.lerp(root, 0.011 + 0.062 * rng()).addScaledVector(narrow, (1.25 + 2.5 * rng()) * width.length())
+          indices.push(k - 4, k - 2, fork, k - 2, k - 4, end)
+        }
+        point.toArray(rest, fork * 3)
+        for (const dest of [fork, end]) {
+          point
+            .copy(tangent)
+            .addScaledVector(n, 0.29)
+            .normalize()
+            .toArray(normals, 3 * dest)
+          col
+            .clone()
+            .multiplyScalar(dest === fork ? worn : 1.13)
+            .toArray(colors, 3 * dest)
+        }
+        return
+      }
+      wide.applyAxisAngle(tangent, j ? twist * (t - lengths[j - 1]) : 0)
+      narrow.crossVectors(tangent, wide)
       const center = root
         .clone()
         .lerp(tip, t)
-        .addScaledVector(n, 0.006 * Math.sin(t * Math.PI))
-      const radius = width.length() * 0.84 * (1 - t ** 2)
-      for (let side = 0; side < (end ? 1 : 4); side++) {
-        const axis = end ? tangent : side % 2 ? narrow : wide
+        .addScaledVector(n, lift * Math.sin(t * Math.PI))
+        .addScaledVector(wide, bow * Math.sin(t * Math.PI) * (1.4 - t))
+      const radius = width.length() * (0.95 + 0.27 * (worn - 0.8)) * (1 - t ** 2.72)
+      for (let side = 0; side < 4; side++) {
+        const axis = side % 2 ? narrow : wide
         const sign = side < 2 ? 1 : -1
         const offset = (k + side) * 3
         point
@@ -82,9 +113,8 @@ export function coat(parent, hairs, material) {
         colors[offset] = tint * col.r
         colors[offset + 1] = tint * col.g
         colors[offset + 2] = tint * col.b
-        if (end) continue
         const next = k + ((side + 1) % 4)
-        if (j === lengths.length - 2) indices.push(k + side, next, k + 4)
+        if (j === lengths.length - 2) indices.push(k + side, next, split && side < 2 ? fork : end)
         else indices.push(k + side, next, k + side + 4, next, next + 4, k + side + 4)
       }
     })

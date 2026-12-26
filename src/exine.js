@@ -1,6 +1,7 @@
 import * as T from 'three'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { V, mix, random, smooth } from './anatomy.js'
-import { instance, instances, mesh } from './geometry.js'
+import { instances, mesh } from './geometry.js'
 
 const { cos, sin, sqrt, abs, atan2 } = Math
 const golden = 2.39996323
@@ -75,17 +76,19 @@ function shell(detailed) {
   return g
 }
 
-function spine() {
+function spine(fine) {
   const shape = new T.LatheGeometry(
-    [
-      new T.Vector2(0.081, -0.036),
-      new T.Vector2(0.072, -0.006),
-      new T.Vector2(0.049, 0.032),
-      new T.Vector2(0.023, 0.111),
-      new T.Vector2(0.011, 0.149),
-      new T.Vector2(0, 0.156),
-    ],
-    8
+    fine
+      ? [
+          new T.Vector2(0.081, -0.036),
+          new T.Vector2(0.072, -0.006),
+          new T.Vector2(0.049, 0.032),
+          new T.Vector2(0.023, 0.111),
+          new T.Vector2(0.011, 0.149),
+          new T.Vector2(0, 0.156),
+        ]
+      : [new T.Vector2(0.078, -0.045), new T.Vector2(0.046, 0.038), new T.Vector2(0, 0.148)],
+    fine ? 8 : 4
   )
   const { position, uv } = shape.attributes
   const colors = []
@@ -102,6 +105,26 @@ function spine() {
 function wax() {
   const material = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.49 })
   material.onBeforeCompile = (shader) => {
+    // The persistent tint is shared between the close-up and the instance
+    // batch. The same sector keeps its chipped spines when selection changes.
+    shader.vertexShader =
+      'uniform vec3 diffuse;\n' +
+      shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        /* glsl */ `
+      #include <begin_vertex>
+      vec3 dye = diffuse;
+      #ifdef USE_INSTANCING_COLOR
+        dye *= instanceColor;
+      #endif
+      float seed = dot(dye,vec3(62.,-149.,213.));
+      float crack = sin(dot(position,vec3(6.1,-4.,3.3))+seed) + cos(position.z*7.-seed*.7);
+      float wear = smoothstep(.96,1.67,crack);
+      float h = max(length(position)-1.003,0.);
+      transformed *= 1.-wear*(.018+.74*h);
+      vColor.rgb *= 1.-wear*vec3(.11,.22,.17);
+    `
+      )
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <opaque_fragment>',
       /* glsl */ `
@@ -119,15 +142,21 @@ export function exine(parent, count, seed) {
   const colors = Array.from({ length: count }, () =>
     new T.Color(0xffd79b).lerp(new T.Color(0xfff8df), rng()).multiplyScalar(0.87 + 0.32 * rng())
   )
-  const others = instances(parent, wax(), count - 1, shell(false), false)
+  const far = shell(false)
+  const others = instances(parent, wax(), count - 1, far, false)
   others.frustumCulled = false
   const grain = new T.Group()
   parent.add(grain)
   const material = wax()
-  const fine = shell(true)
-  const wall = mesh(grain, fine, material, false)
-  const spines = instances(grain, material, 175, spine(), false)
-  let k = 0
+  // Both shells share the same spine roots. The neighbours use four-sided
+  // tips and one instanced draw, so their profiles survive a rack focus.
+  const high = [shell(true)],
+    medium = [far]
+  const straight = V(0, 1, 0)
+  const tip = spine(true),
+    coarse = spine(false)
+  const transform = new T.Matrix4()
+  const q = new T.Quaternion()
   for (let i = 0; i < 175; i++) {
     const a = i * golden + 0.082 * (rng() - 0.5)
     const y = (i + 0.15 + 0.7 * rng()) / 87.5 - 1,
@@ -139,15 +168,20 @@ export function exine(parent, count, seed) {
       .multiply(V(1.017, 0.957, 1))
       .multiplyScalar(0.99)
     const width = 0.69 + 0.48 * rng()
-    instance(spines, k++, foot, width, 0.63 + 0.62 * rng(), width, n)
+    const length = (0.63 + 0.62 * rng()) * (rng() < 0.09 ? 0.32 : 1)
+    transform.compose(foot, q.setFromUnitVectors(straight, n), V(width, length, width))
+    high.push(tip.clone().applyMatrix4(transform))
+    medium.push(coarse.clone().applyMatrix4(transform))
   }
-  spines.count = k
+  const fine = mergeGeometries(high)
+  const nearby = mergeGeometries(medium)
+  const wall = mesh(grain, fine, material, false)
   // At a few pixels across, individual spines are below the sampling limit.
   // Share the neighbour mesh in wide shots, retaining the grain's own pose.
   function detail(camera) {
     const near = !camera || grain.scale.x * camera.zoom > 0.0031 * camera.position.distanceTo(grain.position)
-    wall.geometry = near ? fine : others.geometry
-    spines.visible = near
+    wall.geometry = near ? fine : far
+    others.geometry = near ? nearby : far
   }
   return { grain, others, material, colors, detail }
 }

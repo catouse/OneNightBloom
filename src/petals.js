@@ -108,17 +108,23 @@ export function fold(p, line, x) {
   const nick = line.nick * Math.max(0, -x * p.flank) ** 6
   const bias = p.bias * (0.72 + 0.46 * sin(7 * v + phase)) * x
   const across = half * x * (1 + bias + wave * edge * v - rolled * 0.43 - nick)
-  const pleat = 0.013 * sin(x * 28 + v * 2.9 + phase) * edge
+  // The reserve length is in shallow accordion folds. The midrib stays stiff.
+  const ribs = x * (15 + 3.2 * sin(phase)) + v * (3.4 + p.hook * 9) + phase + 0.65 * sin(6 * v + 4 * x)
+  const pleat =
+    half *
+    (p.j ? 0.058 : 0.023) *
+    edge *
+    (sin(ribs) + 0.29 * sin(1.76 * ribs + v * 5)) *
+    (0.67 + 0.33 * cos(12 * v - 3 * x + phase))
   const height =
     half *
     (0.175 * x * x +
       twist * v * x +
       ripple +
-      pleat +
       (wave + 0.026 * sin(61 * v + 5 * x - phase)) * edge ** 3 +
       rolled * (p.bias > 0 ? 1 : -1) +
       0.031 * sin(6 * x + phase - v * 3))
-  return { across, height }
+  return { across, height, pleat }
 }
 
 // Integrate the tangent, so a change in curvature moves every point beyond it.
@@ -152,15 +158,28 @@ export function trace(p, age, flex, lines, visit, last = lines.length - 1) {
     row.width = mix(Math.min(1.27, (0.15 + 0.44 * Math.max(0, r)) / (l.half + 0.04)), 1, open)
     row.strain = strain * l.shoulder
     row.hinge = p.flank * held * l.shoulder
+    // Extension propagates from the base. Packing temporarily keeps slack
+    // in the blade, and the advancing side comes under tension first.
+    row.tension =
+      0.54 * loosen +
+      0.31 * open +
+      0.15 * smooth(0.52, 1.1, row.width) -
+      l.shoulder * (1.2 * Math.max(held, 0) + 0.12 * (p.pressure || 0))
     row.r = r + (1 - loosen) * v ** 5 * 0.27
     row.z = z - open * 0.3 * v * v
     visit(i, l, row)
   }
 }
 
-export function vertex(row, across, height, out) {
+export function tension(row, across) {
+  return clamp(row.tension + across * (0.41 * row.strain - row.hinge))
+}
+
+export function vertex(row, across, height, out, pleat = 0) {
   const w = across * row.width * (1 + 0.38 * row.strain * across)
-  const cup = height * row.width + (1 - row.open) * w * w * 0.14 + w * (1.34 * row.strain + 1.9 * row.hinge)
+  const slack = pleat * (1 - 0.84 * tension(row, across))
+  const cup =
+    (height + slack) * row.width + (1 - row.open) * w * w * 0.14 + w * (1.34 * row.strain + 1.9 * row.hinge)
   const r = Math.max(0.025, row.r - row.cd * cup)
   const slide = w * row.strain * 0.82
   return out.set(

@@ -123,6 +123,7 @@ const optical =
   lens +
   /* glsl */ `
 uniform sampler2D glare, defocused;
+uniform float frame;
 vec3 rolloff(vec3 x) {
   vec3 bright = max(x-.62,0.);
   return min(x,vec3(.62)) + .395 * (1. - exp(-bright*2.53));
@@ -134,6 +135,13 @@ void main() {
   float r = radius * abs(circle(z));
   float noise = random(gl_FragCoord.xy);
   vec3 color = radiance(st,z);
+  vec2 field = st-.5;
+  vec2 shift = texel*field*dot(field,field)*1.91;
+  // Fractional-pixel lateral dispersion is smallest near the optical axis.
+  if(r<2.8 && dot(field,field)>.02) {
+    color.r = radiance(st+shift,z).r;
+    color.b = radiance(st-shift,z).b;
+  }
   if (r < 2.8 && farBack < .5) {
     float angle = noise*6.283;
     mat2 rotation = mat2(-.73737, .67549, -.67549, -.73737);
@@ -159,18 +167,22 @@ void main() {
                 + texture2D(defocused,st+vec2(k.x,-k.y))+texture2D(defocused,st+vec2(-k.x,k.y)));
     color = mix(color,blur.rgb,max(smoothstep(.57,2.8,r),smoothstep(.014,.29,blur.a)));
   }
-  float vignette = smoothstep(.18,.78,length(st - vec2(.5,.5)));
+  float vignette = smoothstep(.18,.78,length(field));
   color *= 1. - .57*vignette;
   float value = dot(color,vec3(.22,.7,.08));
   color = mix(vec3(value),color,1.1);
   color = max(color, vec3(0.));
   color *= mix(vec3(.8,1.035,1.04),vec3(1.065,1.04,1.),smoothstep(.005,.56,value));
-  vec3 halo = textureLod(glare,st,1.32).rgb*.053 + textureLod(glare,st,2.71).rgb*.064;
+  vec3 halo = textureLod(glare,st,1.03).rgb*.061 + textureLod(glare,st,2.52).rgb*.048
+            + textureLod(glare,st,3.92).rgb*vec3(.029,.019,.014);
   color = rolloff(color + halo);
   color = max(vec3(.0004,.0015,.002),color*1.024-.0028);
   gl_FragColor = vec4(color, 1.);
   #include <colorspace_fragment>
-  gl_FragColor.rgb += (noise-.5) * .013;
+  // Fine luminance grain, stable at rest and on an exact replay.
+  vec2 site = gl_FragCoord.xy + vec2(37.,-19.)*mod(frame,97.);
+  float emulsion = random(site) + random(site.yx*1.634+13.2) - 1.;
+  gl_FragColor.rgb += emulsion*mix(.015,.007,smoothstep(.01,.67,value));
 }
 `
 
@@ -200,13 +212,19 @@ export function createOptics(canvas, field) {
     focus: { value: 46 },
     inFocus: { value: 5 },
     aperture: { value: 3.6 },
+    frame: { value: 0 },
     radius: { value: 14 },
     defocused: { value: bokeh.texture },
   }
   const bright = quad({ viewport: uniforms.viewport, beauty: uniforms.beauty }, highlights)
   const reduce = quad(uniforms, prefilter)
   const blur = quad(
-    { viewport: uniforms.viewport, radius: uniforms.radius, prepared: { value: half.texture } },
+    {
+      viewport: uniforms.viewport,
+      radius: uniforms.radius,
+      aperture: uniforms.aperture,
+      prepared: { value: half.texture },
+    },
     iris
   )
   const post = quad(uniforms, optical)
@@ -225,10 +243,11 @@ export function createOptics(canvas, field) {
     capture.value.type = type
     capture.value.minFilter = capture.value.magFilter = T.LinearFilter
   }
-  function draw(scene, camera, focus, spread) {
+  function draw(scene, camera, focus, spread, t, trails) {
     uniforms.clipping.value.set(camera.near, camera.far)
     uniforms.focus.value = focus
     uniforms.inFocus.value = spread
+    uniforms.frame.value = Math.floor(t * 24)
     const macro = smooth(31, 2, focus / Math.max(1, camera.zoom))
     const scale = Math.min(viewport.x, viewport.y)
     uniforms.radius.value = Math.max(4, scale * (0.0104 + macro * 0.013) * Math.sqrt(Math.max(1, camera.zoom)))
@@ -236,10 +255,13 @@ export function createOptics(canvas, field) {
     renderer.setRenderTarget(rt)
     renderer.clear()
     renderer.render(scene, camera)
-    if (dew.drops.count) {
-      dew.drops.instanceMatrix.needsUpdate = true
+    if (dew.drops.count || trails) {
       renderer.copyFramebufferToTexture(capture.value)
-      renderer.render(dew.drops, camera)
+      if (trails) renderer.render(trails, camera)
+      if (dew.drops.count) {
+        dew.drops.instanceMatrix.needsUpdate = true
+        renderer.render(dew.drops, camera)
+      }
     }
     renderer.setRenderTarget(haze)
     renderer.render(bright, flat)
@@ -250,5 +272,5 @@ export function createOptics(canvas, field) {
     renderer.setRenderTarget(null)
     renderer.render(post, flat)
   }
-  return { renderer, draw, resize, dew }
+  return { renderer, draw, resize, dew, capture }
 }

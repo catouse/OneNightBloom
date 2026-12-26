@@ -1,6 +1,7 @@
 import * as T from 'three'
 import { courtyard, overhang } from './courtyard.js'
 import { createOptics, lighting } from './optics.js'
+import { shutter } from './shutter.js'
 import { createMoth, createPollen } from './moth.js'
 import { createGarden } from './garden.js'
 import { createFlower } from './flower.js'
@@ -42,6 +43,7 @@ function run(maps) {
   const scene = new T.Scene()
   const lights = lighting(scene, maps.field, overhang(maps.leaf))
   const flowers = [false, true].map((second) => createFlower(scene, maps, second, seed, optics.dew))
+  const exposure = shutter(flowers, optics.capture)
   const garden = createGarden(scene, maps.leaf, seed, optics.dew, maps.moss)
   const moth = createMoth(scene, maps, seed, flowers)
   const pollen = createPollen(scene, seed)
@@ -182,14 +184,16 @@ function run(maps) {
     if (t >= END) state.playing = false
     const w = night.seek(Math.floor(t * FPS))
     const p = sample(w, t)
+    const rate = state.playing && !state.scrubbing && dt ? state.rate : 0
+    const trails = exposure(p, w, rate)
     flowers.forEach((f, i) => f.update(p.flowers[i], p.env))
     garden.update(p, canvas.height, state.mode === 'scent')
-    moth.update(p, w, state.playing && !state.scrubbing ? state.rate : 0)
+    moth.update(p, w, rate)
     const shot = viewer.update(p, w, dt)
     pollen(p, w, state.grain, viewer.camera)
     flowers.forEach((f) => f.detail(viewer.camera))
     lights(viewer.camera, p.env, p.t)
-    optics.draw(scene, viewer.camera, shot.focus, shot.spread)
+    optics.draw(scene, viewer.camera, shot.focus, shot.spread, p.t, shot.moving ? null : trails)
     ui.update(p, w, state, shot)
     if (!loading.hidden) loading.hidden = true
     measure?.(elapsed, shot.moving ? 'transition' : w.step - w.gustStep < 5.5 * FPS ? 'wind' : state.mode, w.step)

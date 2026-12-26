@@ -10,6 +10,7 @@ import { createMoth, createPollen } from '../src/moth.js'
 import { courtyard } from '../src/courtyard.js'
 import { lighting } from '../src/optics.js'
 import { tissueMap } from '../src/tissue.js'
+import { shutter } from '../src/shutter.js'
 
 function camera(width, height) {
   const canvas = { clientWidth: width, clientHeight: height, addEventListener() {} }
@@ -78,6 +79,70 @@ test('focus follows both pollen contacts at different frame rates and resets on 
   assert.ok(Math.abs(closer.focus - surface) < Math.abs(still.focus - surface))
 })
 
+test('manual zoom focuses on the picked piece of moving tissue, even off axis', () => {
+  const viewer = camera(1280, 720)
+  viewer.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1280, height: 720 })
+  const night = new Night()
+  const w = night.seek(49 * FPS)
+  viewer.go('first', true)
+  const p = sample(w)
+  viewer.update(p, w, 0)
+  const panel = new T.Mesh(new T.PlaneGeometry(6, 6), new T.MeshBasicMaterial({ side: T.DoubleSide }))
+  viewer.scene.add(panel)
+  const lens = viewer.camera
+  panel.position.set(1.54, 0, -viewer.frame.distance + 5.2).applyMatrix4(lens.matrixWorld)
+  panel.quaternion.copy(lens.quaternion)
+  panel.updateMatrixWorld()
+  const hit = viewer.pick(702, 351)
+  assert.ok(hit.point)
+  viewer.zoom(0.68, 702, 351)
+  const depth = (pt) => -pt.clone().applyMatrix4(lens.matrixWorldInverse).z
+  const locked = viewer.update(p, w, 0)
+  assert.ok(Math.abs(depth(hit.point) - locked.focus) < 1e-5)
+  panel.geometry.translate(0, 0, 0.48)
+  panel.position.y += 0.19
+  const moved = hit.point.clone().add(V(0, 0, 0.48).applyQuaternion(panel.quaternion))
+  moved.y += 0.19
+  const active = viewer.update(sample(night.seek(50 * FPS)), night.world, 0)
+  assert.ok(Math.abs(depth(moved) - active.focus) < 1e-5)
+  viewer.go('first', true)
+  const fresh = viewer.update(p, w, 0)
+  assert.ok(Math.abs(depth(moved) - fresh.focus) > 1)
+})
+
+test('exposure follows the last blade surface and only airborne grains, resetting at a cut', () => {
+  const model = new T.Mesh(new T.PlaneGeometry())
+  const positions = model.geometry.attributes.position
+  model.position.set(2, 0, -3)
+  model.updateMatrixWorld()
+  const capture = { value: new T.FramebufferTexture(1024, 576) }
+  const expose = shutter([{ petals: { model } }], capture)
+  const grain = { place: 'air', radius: 0.013, local: V(0, 1, 0), velocity: V(0.44, -1.6, 0) }
+  const shot = (step, rate = 1) => expose({ t: step / FPS, step }, { pollen: [grain, { place: 'coat' }] }, rate)
+  assert.equal(shot(40), undefined)
+  const layer = shot(41)
+  const [blade, dust] = layer.children
+  const { previous } = blade.geometry.attributes
+  assert.equal(dust.count, 1)
+  assert.equal(dust.visible, true)
+  assert.ok(V().fromBufferAttribute(dust.geometry.attributes.velocity, 0).distanceTo(grain.velocity) < 1e-6)
+  const before = positions.getX(0)
+  positions.setX(0, before + 0.1)
+  model.position.x += 0.2
+  model.updateMatrixWorld()
+  assert.equal(previous.getX(0), before)
+  assert.equal(blade.material.uniforms.pastModel.value.elements[12], 2)
+  assert.equal(blade.matrixWorld.elements[12], 2.2)
+  assert.ok(blade.material.uniforms.exposure.value > dust.material.uniforms.exposure.value * FPS)
+  assert.equal(shot(41, 0), undefined)
+  assert.equal(shot(410), undefined)
+  assert.equal(shot(40), undefined)
+  grain.place = 'fallen'
+  shot(41)
+  assert.equal(previous.getX(0), positions.getX(0))
+  assert.equal(dust.visible, false)
+})
+
 test('the wing flexes at its tip, with a shutter trail only during playback', () => {
   const group = new T.Group()
   const flap = wings(group, new T.Texture())
@@ -142,9 +207,12 @@ test('changing the followed grain preserves each grain’s tint and pose', () =>
   camera.position.copy(marked.position).add(V(0, 0, 48))
   update(p, w, 0, camera)
   assert.equal(marked.children[0].geometry, others.geometry)
+  const distant = others.geometry.attributes.position.count
   camera.position.copy(marked.position).add(V(0, 0, 1.56))
   update(p, w, 0, camera)
   assert.equal(marked.children[0].geometry, detail)
+  assert.ok(others.geometry.attributes.position.count > distant)
+  assert.ok(others.geometry.attributes.position.count < detail.attributes.position.count)
   const tint = material.color.clone()
   const orientation = marked.quaternion.clone()
   const location = marked.position.clone()
@@ -283,10 +351,11 @@ test('grains roll into actual guard hairs, leave a stain and bend the receptive 
     (c) =>
       c.geometry?.attributes.position.usage === T.DynamicDrawUsage && c.geometry.attributes.position.count > 1000
   ).geometry.attributes
-  const cells = flowers[1].core.children.find(
-    (c) => c.isInstancedMesh && c.geometry.parameters?.widthSegments === 7
-  )
+  const cells = flowers[1].core.getObjectByName('Stigma papillae')
   const before = cells.instanceMatrix.array.slice()
+  const film = flowers[1].core.getObjectByName('Stigma film')
+  const initial = film.count
+  assert.ok(initial > 0 && film.material.transparent)
   const clean = coat.color.array.slice()
   at(75.12)
   const start = night.world.pollen[0].local.clone()
@@ -309,14 +378,18 @@ test('grains roll into actual guard hairs, leave a stain and bend the receptive 
   assert.equal(night.world.pollen[0].place, 'stigma')
   assert.notDeepEqual(coat.color.array, clean)
   const wet = cells.instanceMatrix.array.slice()
+  assert.ok(film.count > initial)
+  const necks = film.instanceMatrix.array.slice(0, film.count * 16)
   let moved = 0
   for (let i = 0; i < wet.length; i += 16) {
     if (wet[i + 13] !== before[i + 13]) moved++
   }
   assert.ok(moved > 3 && moved < cells.count / 3)
   at(72)
+  assert.equal(film.count, initial)
   assert.deepEqual(coat.color.array, clean)
   assert.deepEqual(cells.instanceMatrix.array, before)
   at(106)
   assert.deepEqual(cells.instanceMatrix.array, wet)
+  assert.deepEqual(film.instanceMatrix.array.subarray(0, film.count * 16), necks)
 })

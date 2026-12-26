@@ -31,6 +31,7 @@ export const STIGMA = V(0.21, 0.96, 7.24)
 export const COAT = V(-0.275, -0.746, 0.18)
 export const MOUTH = V(-1.35, -0.23, 0.055)
 export const ANTHER_OFFSET = V(-0.024, 0.074, 0.109)
+export const lip = { axis: V(1, -0.04, -0.22).normalize(), radius: 0.107, length: 0.253 }
 export const LOBE = V(0.168, 0.096, 0.083)
 export const STIGMA_OFFSET = V(0.049, 0.079, 0.105)
 export const NECTAR = V(0.15, -0.34, 0.36)

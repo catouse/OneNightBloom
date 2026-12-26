@@ -70,3 +70,35 @@ test('the marked grain stays attached, and neighbours pass around it during both
     }
   }
 })
+
+test('the seeded pollen clusters sit on the rendered anther and share a comparable scale', () => {
+  const texture = new T.Texture()
+  const flower = createFlower(new T.Scene(), { silk: texture, pollen: texture }, false, DEFAULT_SEED, {
+    reserve() {},
+    put() {},
+  })
+  const w = new Night().seek(74 * FPS)
+  flower.update(sample(w).flowers[0])
+  const anthers = flower.core.children[0]
+  const { index, attributes } = anthers.geometry
+  const matrix = new T.Matrix4()
+  anthers.getMatrixAt(0, matrix)
+  const points = Array.from({ length: attributes.position.count }, (_, i) =>
+    V().fromBufferAttribute(attributes.position, i).applyMatrix4(matrix)
+  )
+  const face = new T.Triangle(),
+    point = V()
+  let neighbours = 0
+  for (const g of w.pollen) {
+    assert.ok(g.radius > w.pollen[0].radius / 2)
+    let d = Infinity
+    for (let i = 0; i < index.count; i += 3) {
+      face.set(points[index.getX(i)], points[index.getX(i + 1)], points[index.getX(i + 2)])
+      face.closestPointToPoint(g.local, point)
+      d = Math.min(d, point.distanceTo(g.local))
+    }
+    assert.ok(d < g.radius, 'detached grain ' + g.id)
+    if (w.pollen.some((h) => g !== h && g.local.distanceTo(h.local) < h.radius + g.radius + 0.008)) neighbours++
+  }
+  assert.ok(neighbours > w.pollen.length / 2)
+})
