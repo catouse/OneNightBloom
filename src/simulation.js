@@ -7,7 +7,6 @@ import {
   TAU,
   NECTAR,
   COAT,
-  MOUTH,
   ANTHER,
   STIGMA,
   flowers,
@@ -23,6 +22,7 @@ import { breeze, disperse, smell } from './scent.js'
 import { dewPair, advanceWater } from './dew.js'
 import { canopy, bendPetals, neckLift } from './petals.js'
 import { brush, carry, pollenPatch } from './pollen.js'
+import { probe } from './proboscis.js'
 export { pollenPoint } from './pollen.js'
 export * from './anatomy.js'
 
@@ -132,7 +132,13 @@ function motion(w, t, env, plants) {
   const air = patrol(w, t, env)
   let reach = 0,
     support = 0
-  if (['leave', 'withdraw', 'cross'].includes(w.state)) support = w.startSupport * (1 - smooth(0, 0.71, dt))
+  if (['leave', 'withdraw', 'cross'].includes(w.state)) {
+    // Pull the shaft clear of the stamens as the feet unload. The last
+    // tight turn takes longer to settle between the palps in flight.
+    const grip = 1 - smooth(0, 0.71, dt)
+    support = w.startSupport * grip
+    reach = w.startReach * (0.85 * grip + 0.15 * (1 - smooth(0.3, 1.5, dt)))
+  }
   const fromStart = (u) => {
     pos.lerp(w.start, 1 - u)
     q.slerp(w.rotation, 1 - u)
@@ -153,7 +159,6 @@ function motion(w, t, env, plants) {
       fromStart(u)
       pos.y += Math.sin(u * Math.PI) * 1.4
       pos.z += Math.sin(u * Math.PI) * 2.8
-      reach = w.startReach * (1 - smooth(0, 1.5, dt))
       break
     }
     case 'cross':
@@ -188,16 +193,9 @@ export function sample(w, t = w.step / FPS) {
   // A disturbed take-off can change the next destination while feet still touch the old bloom.
   moth.bank = V(0, 1, 0).applyQuaternion(moth.q).z
   moth.supportTarget = w.state === 'probe' || w.state === 'sip' ? w.target : w.supportTarget
-  plants[1].pollen = w.pollen
-  if (moth.supportTarget === 1 && moth.support > 0.35) plants[1].visitor = moth
-  const mouth = onMoth(moth, MOUTH)
-  const retracting = ['leave', 'cross', 'withdraw'].includes(w.state)
-  const tip = retracting ? w.startTip : plants[w.target].nectar
-  moth.tip = mouth
-    .clone()
-    .add(V(-0.25, -0.44, 0).applyQuaternion(moth.q))
-    .lerp(tip, retracting ? moth.reach / (w.startReach || 1) : moth.reach)
-  moth.mouth = mouth
+  plants[0].pollen = plants[1].pollen = w.pollen
+  if (moth.supportTarget != null && moth.support > 0.35) plants[moth.supportTarget].visitor = moth
+  probe(moth, w, plants[w.target].nectar, t)
   const crawl = 0.095 * (1 - env.gust) * smooth(-0.41, 0.24, Math.sin(0.74 * t + w.phaseOffset))
   const fireflies = [-1, 1].map((side) => {
     const a = t * 0.49 + side * 1.8 + w.phaseOffset
@@ -235,7 +233,7 @@ function transition(w, state, p, target = w.target) {
   w.rotation.copy(p.moth.q)
   w.startReach = p.moth.reach
   w.startSupport = p.moth.support
-  w.startTip = p.moth.tip
+  w.startLead = p.moth.tube.lead.clone()
   if (state === 'cross' || state === 'search') {
     w.flight = w.start.clone()
     w.heading = w.rotation.clone()

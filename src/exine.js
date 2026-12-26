@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { V, mix, random, smooth } from './anatomy.js'
-import { instances, mesh } from './geometry.js'
+import { instances, mesh, MICRO_CASTERS } from './geometry.js'
 
 const { cos, sin, sqrt, abs, atan2 } = Math
 const golden = 2.39996323
@@ -176,6 +176,8 @@ export function exine(parent, count, seed) {
   const fine = mergeGeometries(high)
   const nearby = mergeGeometries(medium)
   const wall = mesh(grain, fine, material, false)
+  others.layers.enable(MICRO_CASTERS)
+  wall.layers.enable(MICRO_CASTERS)
   // At a few pixels across, individual spines are below the sampling limit.
   // Share the neighbour mesh in wide shots, retaining the grain's own pose.
   function detail(camera) {

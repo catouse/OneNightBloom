@@ -1,6 +1,7 @@
 import * as T from 'three'
 import { skyTone } from './courtyard.js'
 import { dewPass } from './droplets.js'
+import { MICRO_CASTERS } from './geometry.js'
 import { lens, prefilter, iris } from './lens.js'
 import { smooth, V } from './simulation.js'
 
@@ -105,6 +106,58 @@ export function lighting(scene, field, canopy) {
   }
 }
 
+// The garden shadow bias alone is larger than a grain. Restrict this
+// second projection to the focal volume and the moving micro-geometry.
+export function contactShadows(field) {
+  const size = 768
+  const target = new T.WebGLRenderTarget(size, size, {
+    depthTexture: new T.DepthTexture(size, size),
+    format: T.RedFormat,
+  })
+  const depthOnly = new T.MeshBasicMaterial({ colorWrite: false, side: T.DoubleSide })
+  const light = new T.OrthographicCamera(-1, 1, 1, -1, 0.01, 1.01)
+  light.layers.set(MICRO_CASTERS)
+  const center = V()
+  const uniforms = {
+    nearShadow: { value: target.depthTexture },
+    toLight: { value: new T.Matrix4() },
+    shadowSpan: { value: 1 },
+    shadowWeight: { value: 0 },
+  }
+  function draw(renderer, scene, camera, focus) {
+    const scale = focus / camera.zoom
+    uniforms.shadowWeight.value = smooth(2.55, 1.18, scale)
+    if (!uniforms.shadowWeight.value) return
+    const span = Math.max(0.36, scale * 1.14)
+    uniforms.shadowSpan.value = span
+    center.set(0, 0, -focus).applyMatrix4(camera.matrixWorld)
+    // Reject the back of a hovering thorax before resolving the fine
+    // hairs below it. Its much broader shadow is already in the key map.
+    light.position.copy(center).addScaledVector(field.moonDir.value, 0.124)
+    light.lookAt(center)
+    light.zoom = 2 / span
+    light.updateProjectionMatrix()
+    light.updateMatrixWorld()
+    uniforms.toLight.value
+      .multiplyMatrices(light.projectionMatrix, light.matrixWorldInverse)
+      .multiply(camera.matrixWorld)
+      .multiply(camera.projectionMatrixInverse)
+    const previous = scene.overrideMaterial
+    const shadows = renderer.shadowMap.enabled
+    scene.overrideMaterial = depthOnly
+    renderer.shadowMap.enabled = false
+    try {
+      renderer.setRenderTarget(target)
+      renderer.clearDepth()
+      renderer.render(scene, light)
+    } finally {
+      renderer.shadowMap.enabled = shadows
+      scene.overrideMaterial = previous
+    }
+  }
+  return { uniforms, draw }
+}
+
 // Downsample highlights first. The mip chain supplies a broad, soft photographic halo.
 const highlights = /* glsl */ `
 uniform sampler2D beauty;
@@ -146,6 +199,7 @@ void main() {
     float angle = noise*6.283;
     mat2 rotation = mat2(-.73737, .67549, -.67549, -.73737);
     vec2 offset = vec2(cos(angle),sin(angle));
+    color *= microShadow(st,z,angle);
     float occlusion = 0.;
     // Only micro-shadows within the focal plane; avoid dark halos at silhouettes.
     float unit = z * .03;
@@ -203,7 +257,9 @@ export function createOptics(canvas, field) {
   const bokeh = half.clone()
   const viewport = new T.Vector2()
   const dew = dewPass(field)
+  const contacts = contactShadows(field)
   const uniforms = {
+    ...contacts.uniforms,
     viewport: { value: viewport },
     glare: { value: haze.texture },
     beauty: { value: rt.texture },
@@ -252,6 +308,7 @@ export function createOptics(canvas, field) {
     const scale = Math.min(viewport.x, viewport.y)
     uniforms.radius.value = Math.max(4, scale * (0.0104 + macro * 0.013) * Math.sqrt(Math.max(1, camera.zoom)))
     uniforms.aperture.value = 2.12 + 1.45 * macro
+    contacts.draw(renderer, scene, camera, focus)
     renderer.setRenderTarget(rt)
     renderer.clear()
     renderer.render(scene, camera)

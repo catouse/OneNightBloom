@@ -1,6 +1,7 @@
 import * as T from 'three'
 import { instance } from './geometry.js'
 import { reflectedGarden, wetSurface } from './courtyard.js'
+import { caustics } from './caustics.js'
 
 const common = /* glsl */ `
   uniform vec2 mobile;
@@ -36,6 +37,7 @@ const fragmentShader =
   reflectedGarden +
   /* glsl */ `
   uniform sampler2D previous;
+  uniform vec4 bed[2];
   uniform mat4 projectionMatrix;
   vec3 flow, otherCenter, otherAxis;
   float foot;
@@ -118,10 +120,25 @@ const fragmentShader =
     vec4 clip=projectionMatrix*vec4(surface,1.);
     gl_FragDepth=.5+.5*clip.z/clip.w;
     float nd=clamp(dot(-D,N),0.,1.);
-    float h=dot(p,axis)+foot;
-    float contact=(1.-smoothstep(.0,.32,h))*(1.-flying);
     vec3 inside=refract(D,N,1./1.333);
-    float depth=clamp(h/max(.18,-dot(inside,axis)),0.,2.25);
+    vec3 floorNormal=axis;
+    float h=dot(p,axis)+foot;
+    if(moving==1. && bridge>0.) {
+      float other=smoothstep(.24,.77,dot(p,otherCenter)/max(.0001,dot(otherCenter,otherCenter)));
+      h=mix(h,dot(p-otherCenter,otherAxis)+.49*second.w,other);
+      floorNormal=normalize(mix(axis,otherAxis,other));
+    }
+    float cosFloor=max(.16,-dot(inside,floorNormal));
+    float depth=clamp(h/cosFloor,0.,2.5);
+    // Refine the hit on the local vein cross section. The photograph
+    // underneath includes the actual veins, received shadow and caustic.
+    if(moving>.5 && flying<.5) {
+      vec4 bend=bed[int(moving)-1];
+      vec3 lateral=mat3(viewMatrix)*bend.xyz;
+      float q=dot(p+inside*depth,lateral);
+      depth=clamp((h-bend.w*q*q)/cosFloor,0.,2.5);
+    }
+    float contact=(1.-smoothstep(.0,.27,h))*(1.-flying);
     vec3 through=surface+inside*depth*radius;
     if(flying>.5){
       vec3 farSide=p-2.*dot(p,inside)*inside;
@@ -129,20 +146,29 @@ const fragmentShader =
       through=surface+radius*(farSide-p+exitRay*4.);
     }
     vec4 hit=projectionMatrix*vec4(through,1.);
-    vec3 base=texture2D(previous,.5+.5*hit.xy/hit.w).rgb;
+    vec2 sampleAt=.5+.5*hit.xy/hit.w;
+    vec3 base=texture2D(previous,sampleAt).rgb;
+    if(moving>.5){
+      vec2 separation=(sampleAt-(.5+.5*clip.xy/clip.w))*.013;
+      base.r=texture2D(previous,sampleAt-separation).r;
+      base.b=texture2D(previous,sampleAt+separation).b;
+    }
     vec3 reflection=reflect(D,N)*mat3(viewMatrix);
-    float fresnel=.023+.86*pow(1.-nd,4.6);
+    float fresnel=.021+.91*pow(1.-nd,5.);
     vec3 reflected=gardenReflection(reflection,1.24+3.3*small);
     reflected+=small*vec3(.105,.24,.32)*max(0.,reflection.y);
-    vec3 light=mat3(viewMatrix)*moonDir;
-    vec3 causticAxis=normalize(-light+1.47*axis);
-    float caustic=pow(max(0.,dot(N,causticAxis)),14.);
-    caustic*=.14+exp(-73.*(nd-.51)*(nd-.51));
-    vec3 water=base*vec3(.976,1.,1.01)*(.48+.61*nd)+reflected*(.025+.048*nd);
-    water*=1.-.14*contact-.14*pow(max(0.,1.-abs(nd-.32)*3.3),2.);
-    vec3 color=mix(water,reflected,fresnel)+glints(reflection,mix(179.,14.,small));
-    color+=(1.-flying)*caustic*(base*.39+moon*.17);
-    color+=contact*(.004+.044*base+glints(reflection,42.)*.097);
+    vec3 water=base*vec3(.978,1.,1.014)*(.74+.302*nd-.06*contact);
+    // Downward reflections see the bright supporting petal or leaf.
+    float below=max(0.,-dot(mat3(viewMatrix)*reflection,floorNormal))*(1.-flying);
+    reflected=mix(reflected,base,.68*below);
+    vec3 color=mix(water,reflected,fresnel+.026)+glints(reflection,mix(236.,17.,small));
+    // One internal reflection off the far wall returns a narrow secondary
+    // image of the light source. It tracks the moving crown and the neck.
+    vec3 farNormal=normalize(N-inside*2.*dot(N,inside));
+    vec3 returnRay=reflect(inside,farNormal)*mat3(viewMatrix);
+    float band=smoothstep(.22,.56,nd)*(1.-smoothstep(.72,.96,nd));
+    color+=band*(.142*glints(returnRay,47.)+.064*gardenReflection(returnRay,3.6))*(1.-small);
+    color+=contact*(.028*base+glints(reflection,54.)*.14);
     gl_FragColor=vec4(color,1.);
   }
 `
@@ -167,6 +193,9 @@ export function dewPass(field) {
   const material = new T.ShaderMaterial({ uniforms, vertexShader, fragmentShader })
   const contacts = [new T.Vector4(0, 0, 0, 0), new T.Vector4(0, 0, 0, 0)]
   const axes = [new T.Vector4(), new T.Vector4()]
+  const bed = [new T.Vector4(), new T.Vector4()]
+  uniforms.bed = { value: bed }
+  const focus = caustics(field.moonDir.value)
   const drops = new T.InstancedMesh(new T.PlaneGeometry(2, 2), material, 1000)
   drops.frustumCulled = false
   drops.count = 0
@@ -181,6 +210,8 @@ export function dewPass(field) {
       shader.uniforms.contactDrops = { value: contacts }
       shader.uniforms.dropAxes = { value: axes }
       shader.uniforms.waterLight = field.moonDir
+      shader.uniforms.waterPower = field.moon
+      shader.uniforms.waterFlux = { value: focus.map }
       shader.vertexShader =
         'varying vec3 vWetPoint;\n' +
         shader.vertexShader.replace(
@@ -188,7 +219,7 @@ export function dewPass(field) {
           '#include <begin_vertex>\n vWetPoint = (modelMatrix * vec4(position,1.)).xyz;'
         )
       shader.fragmentShader =
-        'uniform vec4 contactDrops[2],dropAxes[2]; uniform vec3 waterLight; varying vec3 vWetPoint;\n' +
+        'uniform vec4 contactDrops[2],dropAxes[2]; uniform vec3 waterLight, waterPower; uniform sampler2D waterFlux; varying vec3 vWetPoint;\n' +
         shader.fragmentShader.replace(
           '#include <opaque_fragment>',
           /* glsl */ `
@@ -196,17 +227,21 @@ export function dewPass(field) {
           vec4 bead = contactDrops[j];
           if (bead.w<=0.) continue;
           vec3 d = (vWetPoint-bead.xyz)/bead.w;
-          if(dot(d,d)>4.5)continue;
+          if(dot(d,d)>5.0)continue;
           vec3 n=dropAxes[j].xyz;
+          if(abs(dot(n,d)+.46)>.38)continue;
           float reach=dropAxes[j].w;
           vec3 contact=d-n*dot(n,d);
           vec3 shift=waterLight-n*dot(waterLight,n);
           float r=length(contact);
-          float footprint=1.-smoothstep(.53,1.48,length(contact+shift*.32));
-          float line=1.-smoothstep(.0,.19,abs(r-reach));
-          float crescent=1.-smoothstep(.03,.26,abs(length(contact-shift*.32)-.82));
-          outgoingLight*=1.-vec3(.28,.24,.18)*footprint - .18*line;
-          outgoingLight+=vec3(.21,.23,.24)*crescent*max(0.,dot(n,waterLight));
+          vec3 x=shift/max(.00001,length(shift));
+          vec2 uv=.5+vec2(dot(contact,x),dot(contact,cross(n,x)))/4.5;
+          float flux=texture2D(waterFlux,vec2((float(j)+uv.x)*.5,uv.y)).r;
+          float footprint=1.-smoothstep(.49,1.39,length(contact+shift*.54));
+          float line=1.-smoothstep(.0,.14,abs(r-reach));
+          float direct=smoothstep(.01,.64,dot(n,waterLight));
+          outgoingLight*=1.-vec3(.39,.35,.31)*footprint*direct-.083*line;
+          outgoingLight+=waterPower*(.19*diffuseColor.rgb+.024)*flux*direct;
         }
         #include <opaque_fragment>
       `
@@ -219,6 +254,11 @@ export function dewPass(field) {
         mobile.setComponent(index, id)
         contacts[index].set(pos.x, pos.y, pos.z, flying ? 0 : width)
         axes[index].set(normal.x, normal.y, normal.z, 1.03 + drop.spread * 0.13)
+        if (!flying && width > 0) {
+          const lateral = drop.crossSlope
+          bed[index].set(lateral.x, lateral.y, lateral.z, drop.curvature * width)
+          focus.project(index, drop, ((drop.place === 'leaf' ? 0.43 : 0.49) * radius) / width)
+        }
         if (index === 0) {
           const b = water.drops[1]
           uniforms.bridge.value = water.bridge?.neck ?? 0

@@ -2,6 +2,7 @@ import * as T from 'three'
 import {
   ANTHER,
   ANTHER_OFFSET,
+  GRAINS,
   lip,
   STIGMA,
   COAT,
@@ -12,6 +13,7 @@ import {
   flowers,
   landing,
   poseRotation,
+  onMoth,
 } from './anatomy.js'
 import { tube, combine, instance, instances } from './geometry.js'
 
@@ -63,6 +65,8 @@ function footholds(strands, index) {
 }
 
 export function filamentBed(core, rng, second, pollen, ivory) {
+  const contacts = Array.from({ length: GRAINS }, () => new T.Vector4())
+  const countNear = { value: 0 }
   const yellow = new T.MeshStandardMaterial({
     color: 0xfff4b4,
     map: pollen,
@@ -74,10 +78,33 @@ export function filamentBed(core, rng, second, pollen, ivory) {
     roughness: 0.55,
   })
   yellow.onBeforeCompile = (shader) => {
+    shader.uniforms.grainSites = { value: contacts }
+    shader.uniforms.siteCount = countNear
+    shader.vertexShader =
+      'varying vec4 vAnther;\n' +
+      shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+      vAnther=vec4((instanceMatrix*vec4(position,1.)).xyz,float(gl_InstanceID));`
+      )
+    shader.fragmentShader =
+      `uniform vec4 grainSites[${GRAINS}]; uniform int siteCount; varying vec4 vAnther;\n` + shader.fragmentShader
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <opaque_fragment>',
       /* glsl */ `
       outgoingLight *= vec3(1.37,2.03,2.2);
+      // Local loss of diffuse sky below each grain, including the side
+      // facing the camera when its cast shadow falls behind the lip.
+      if(vAnther.w<.5 && siteCount>0){
+        float blocked=0.;
+        for(int i=0;i<siteCount;i++){
+          vec4 site=grainSites[i];
+          vec3 d=vAnther.xyz-site.xyz;
+          float r2=dot(d,d)/(site.w*site.w);
+          blocked+=1.-smoothstep(.63,4.,r2);
+        }
+        outgoingLight*=1.-vec3(.64,.71,.73)*min(1.,blocked);
+      }
       #include <opaque_fragment>
     `
     )
@@ -196,6 +223,21 @@ export function filamentBed(core, rng, second, pollen, ivory) {
   // Keep the root fixed, rotate the cross sections with the tangent and
   // carry the anther and its grains by the exact displacement of the tip.
   function unfurl(f) {
+    countNear.value = 0
+    if (!second && f.core > 0.94) {
+      const inverse = f.visitor && f.q.clone().invert()
+      for (const g of f.pollen) {
+        let local = g.local
+        if (g.place === 'coat' && f.visitor) {
+          local = onMoth(f.visitor, g.local)
+            .sub(f.pos)
+            .applyQuaternion(inverse)
+            .divideScalar(f.core * f.scale)
+          if (local.distanceToSquared(ANTHER) > 0.33) continue
+        } else if (g.place !== 'anther') continue
+        contacts[countNear.value++].set(local.x, local.y, local.z, g.radius)
+      }
+    }
     let moved = false
     for (let i = 0; i < strands.length; i++) {
       const s = strands[i]

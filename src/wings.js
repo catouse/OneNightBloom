@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { mesh, surface } from './geometry.js'
-import { V, mix, smooth, wingPhase } from './anatomy.js'
+import { V, mix, smooth, wingPhase, random, clamp } from './anatomy.js'
 
 const { sin, cos, PI } = Math
 
@@ -33,6 +33,11 @@ const exposure = /* glsl */ `
     sampleWing=mix(sampleWing,vec4(sum.rgb/max(sum.a,.0001),sum.a/23.),blur);
   }
   diffuseColor*=sampleWing;
+  vec4 margin=texture2D(wingBorder,vec2(vMapUv.x,.5));
+  float remaining=dot(margin.rg,vec2(1.,1./255.))-(1.-vMapUv.y);
+  float thin=margin.b*(1.-smoothstep(.0,.034+.043*margin.a,remaining));
+  float edgeAA=max(.00055,fwidth(remaining));
+  diffuseColor.a*=smoothstep(-edgeAA,edgeAA,remaining);
 `
 
 // The scale rows follow the wing's span. Stagger adjacent courses and
@@ -61,13 +66,17 @@ const relief = /* glsl */ `
   normal=perturbNormalArb(-vViewPosition,normal,vec2(dFdx(height),dFdy(height)),faceDirection);
   float shade=1.+detail*(.285*crest-.31*groove-.19*rim+.59*(dye-.5)+.085*ridge);
   diffuseColor.rgb*=shade;
+  // Local loss of scales reveals the translucent membrane between rows.
+  float bare=thin*mix(.44,1.-smoothstep(.16,.72,dye),detail);
+  diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.22,.157,.087),.68*bare);
+  diffuseColor.a*=1.-.44*bare;
   float luster=max(0.,dot(normalize(vViewPosition),normal));
   float glint=pow(1.-luster,2.)*detail*(.36+.64*dye);
   diffuseColor.rgb+=glint*vec3(.093,.139,.155);
   roughnessFactor=clamp(.72-detail*(.14*dye+.19*crest),.36,.86);
 `
 
-function wingMaterial(atlas) {
+function wingMaterial(atlas, border) {
   const mat = new T.MeshStandardMaterial({
     map: atlas,
     bumpMap: atlas,
@@ -79,12 +88,14 @@ function wingMaterial(atlas) {
     forceSinglePass: true,
   })
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.wingBorder = { value: border }
     const varying = 'varying vec3 vClip; varying vec2 vShift;\n'
     shader.vertexShader =
       varying +
       'attribute vec3 previous;\n' +
       shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + motion)
     shader.fragmentShader =
+      'uniform sampler2D wingBorder;\n' +
       varying +
       shader.fragmentShader
         .replace('#include <map_fragment>', exposure)
@@ -104,11 +115,162 @@ function wingMaterial(atlas) {
 
 const rows = 20,
   cols = 34
+const boundary = (tx) => 0.486 + smooth(0.24, 0.54, tx) * 0.049
+
+// Read the real trailing edge in atlas space, then remove small groups
+// of scales. The fringe, picking and shading share the worn contour.
+function margin(mask, fore, sign) {
+  const count = 1024
+  const line = new Uint8Array(count * 4)
+  const edge = new Float32Array(count).fill(1)
+  const border = new T.DataTexture(line, count, 1)
+  border.magFilter = border.minFilter = T.LinearFilter
+  border.needsUpdate = true
+  const roots = []
+  if (!mask) {
+    for (let i = 0; i < count; i++) line[4 * i] = 255
+    return { border, edge, roots }
+  }
+  const { width, height, data } = mask
+  const rng = random((fore ? 672 : 116) + sign * 37)
+  const extent = fore ? 1 : 0.61
+  const trailing = new Float32Array(width)
+  for (let x = 0; x < width; x++) {
+    const split = Math.floor(boundary((x + 0.5) / width) * height)
+    for (let y = fore ? split - 1 : height - 1; y >= (fore ? 0 : split); y--) {
+      const offset = 4 * (x + y * width) + 3
+      if (data[offset] < 115) continue
+      const next = data[offset + width * 4] ?? 0
+      const boundaryOffset = next < 115 ? (data[offset] - 115) / (data[offset] - next) : 0.5
+      trailing[x] = (y + 0.5 + boundaryOffset) / height
+      break
+    }
+  }
+  const tears = Array.from({ length: fore ? 11 : 7 }, () => ({
+    x: (0.23 + 0.73 * rng()) * extent,
+    width: 0.003 + 0.012 * rng(),
+    depth: 0.004 + 0.017 * rng() ** 2,
+  }))
+  for (let i = 0; i < count; i++) {
+    const tx = (i + 0.5) / count
+    const at = tx * width - 0.5
+    const j = Math.floor(at)
+    let end = 1,
+      wear = 0
+    const mottling = rng()
+    if (tx < extent && trailing[j] && trailing[j + 1]) {
+      const natural = mix(trailing[j], trailing[j + 1], at - j)
+      let missing = 0
+      for (const tear of tears) {
+        const distance = Math.abs(tx - tear.x) / tear.width
+        missing = Math.max(missing, tear.depth * smooth(1, 0.27, distance))
+        wear = Math.max(wear, smooth(2.4, 0.25, distance))
+      }
+      end = clamp(natural + 0.002 - missing * (0.66 + 0.55 * mottling))
+      if (tx > 0.058 && rng() < 0.92 - 0.51 * wear && end > (fore ? 0 : boundary(tx)) + 0.004) {
+        roots.push({
+          tx,
+          ty: end - 0.0036,
+          size: (0.027 + 0.056 * rng()) * (1 - 0.64 * wear),
+          drift: rng() - 0.36,
+          tint: rng(),
+        })
+      }
+    }
+    edge[i] = end
+    line[4 * i] = Math.floor(end * 255)
+    line[4 * i + 1] = Math.round((end * 255 - line[4 * i]) * 255)
+    line[4 * i + 2] = 255 * wear
+    line[4 * i + 3] = 255 * mottling
+  }
+  return { border, edge, roots }
+}
+
+// Bind each tuft to a triangle. Only the camber changes during the beat,
+// so the three base weights and the lateral offsets stay fixed.
+function fringe(pivot, wing, roots, fore, sign, fine) {
+  if (!roots.length) return
+  const g = new T.BufferGeometry()
+  const coords = [],
+    colors = [],
+    normals = []
+  const membrane = wing.attributes.position
+  for (const root of roots) {
+    const { tx, ty, size, tint, drift } = root
+    const split = boundary(tx)
+    const x = (tx * cols) / (fore ? 1 : 0.61),
+      y = rows * clamp(fore ? ty / split : (ty - split) / (1 - split))
+    const i = Math.min(cols - 1, Math.floor(x)),
+      j = Math.min(rows - 1, Math.floor(y))
+    const left = i + j * (cols + 1),
+      u = x - i,
+      v = y - j
+    const a = u + v <= 1 ? left : left + cols + 2
+    const b = left + 1,
+      c = left + cols + 1
+    const wb = u + v <= 1 ? u : 1 - v,
+      wc = u + v <= 1 ? v : 1 - u
+    const p = V()
+      .fromBufferAttribute(membrane, a)
+      .multiplyScalar(1 - wb - wc)
+      .addScaledVector(V().fromBufferAttribute(membrane, b), wb)
+      .addScaledVector(V().fromBufferAttribute(membrane, c), wc)
+    Object.assign(root, { a, b, c, wb, wc })
+    const w = 0.0011 + 0.0018 * tint
+    coords.push(
+      p.x,
+      p.y,
+      p.z - w,
+      p.x,
+      p.y,
+      p.z + w,
+      p.x + size,
+      p.y + drift * 0.014,
+      p.z + sign * size * (0.34 + tx * 0.47 + drift)
+    )
+    const tone = new T.Color(0x6b4427).lerp(new T.Color(0xffe9b9), tint)
+    for (const k of [0.57, 0.57, 1.38]) {
+      colors.push(tone.r * k, tone.g * k, tone.b * k)
+      normals.push(0.24, 0.93, sign * 0.12)
+    }
+  }
+  const positions = new T.Float32BufferAttribute(coords, 3).setUsage(T.DynamicDrawUsage)
+  g.setAttribute('position', positions)
+  g.setAttribute('color', new T.Float32BufferAttribute(colors, 3))
+  g.setAttribute('normal', new T.Float32BufferAttribute(normals, 3))
+  g.boundingSphere = wing.boundingSphere
+  const model = mesh(
+    pivot,
+    g,
+    new T.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.84,
+      transparent: true,
+      forceSinglePass: true,
+      side: T.DoubleSide,
+    }),
+    false
+  )
+  model.name = 'Wing fringe'
+  fine.push(model)
+  return (rate) => {
+    model.material.opacity = mix(0.93, 0.45, smooth(0, 1, rate))
+    let k = 0
+    for (const { a, b, c, wb, wc, drift } of roots) {
+      const h = membrane.getY(a) * (1 - wb - wc) + membrane.getY(b) * wb + membrane.getY(c) * wc
+      positions.setY(k++, h)
+      positions.setY(k++, h)
+      positions.setY(k++, h + drift * 0.014)
+    }
+    positions.needsUpdate = true
+  }
+}
+
 function membrane(sign, fore) {
   const uv = []
   const geometry = surface(rows, cols, (u, v) => {
     const tx = u * (fore ? 1 : 0.61)
-    const split = 0.486 + smooth(0.24, 0.54, tx) * 0.049
+    const split = boundary(tx)
     const ty = fore ? split * v : split + (1 - split) * v
     uv.push(tx, 1 - ty)
     const span = (tx - 0.011) * 5.99
@@ -146,8 +308,7 @@ function stroke(phase, sign, fore, moth, wind, rotation) {
   }
 }
 
-export function wings(group, atlas) {
-  const mat = wingMaterial(atlas)
+export function wings(group, atlas, fine = []) {
   const frames = []
   for (const sign of [-1, 1]) {
     for (const fore of [false, true]) {
@@ -155,8 +316,10 @@ export function wings(group, atlas) {
       pivot.position.set(fore ? -0.27 : 0.066, 0.34, sign * 0.33)
       group.add(pivot)
       const wing = membrane(sign, fore)
-      mesh(pivot, wing, mat)
-      frames.push({ pivot, wing, sign, fore, rest: wing.attributes.position.array.slice() })
+      const { edge, border, roots } = margin(atlas.userData.mask, fore, sign)
+      mesh(pivot, wing, wingMaterial(atlas, border)).userData.trailing = edge
+      const sweep = fringe(pivot, wing, roots, fore, sign, fine)
+      frames.push({ pivot, wing, sign, fore, sweep, rest: wing.attributes.position.array.slice() })
     }
   }
   const pastRotation = new T.Euler(),
@@ -166,7 +329,7 @@ export function wings(group, atlas) {
   return (t, moth, env, rate) => {
     const phase = wingPhase(t)
     const earlier = wingPhase(t - Math.min(0.013, 0.0057 * rate))
-    for (const { pivot, wing, sign, fore, rest } of frames) {
+    for (const { pivot, wing, sign, fore, sweep, rest } of frames) {
       const now = stroke(phase, sign, fore, moth, env.wind, pivot.rotation)
       const past = stroke(earlier, sign, fore, moth, env.wind, pastRotation)
       delta.setFromEuler(pastRotation).premultiply(inv.copy(pivot.quaternion).invert())
@@ -189,6 +352,7 @@ export function wings(group, atlas) {
       if (!rate) previous.copyArray(position.array)
       position.needsUpdate = previous.needsUpdate = true
       wing.computeVertexNormals()
+      sweep?.(rate)
     }
   }
 }

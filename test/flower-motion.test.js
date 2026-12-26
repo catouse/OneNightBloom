@@ -45,6 +45,31 @@ test('each blade carries its own vessels and moisture as slack is taken up and r
   assert.equal(stretch(32), opening)
 })
 
+test('neighbouring whorls exchange coloured light as they open and restore it on rewind', () => {
+  const n = new Night(),
+    silk = new Texture()
+  const flower = createFlower(new Scene(), { silk, pollen: silk }, false, n.seed, { reserve() {}, put() {} })
+  const { data, width, height } = flower.petals.exchange.image
+  const lines = height / (2 * n.world.blooms[0].petals.length)
+  const read = (t) => {
+    flower.update(sample(n.seek(t * FPS)).flowers[0])
+    const totals = [0, 0, 0, 0]
+    for (let k = 0; k < (width * height) / 2; k++) {
+      if (Math.floor(k / width) % lines < lines * 0.35) continue
+      const layer = [13, 24, 33, 41].findIndex((last) => k < last * lines * width)
+      totals[layer] += data[4 * k + 3]
+    }
+    return totals
+  }
+  const bud = read(14)
+  const a = data.slice()
+  assert.ok(a.subarray(0, a.length / 2).some((v, i) => i % 4 === 0 && v > a[i + 2] + 6))
+  assert.ok(a.subarray(a.length / 2).some((v) => v > 140))
+  read(50).forEach((opticalDepth, i) => assert.ok(opticalDepth > 0 && opticalDepth < bud[i]))
+  assert.deepEqual(read(14), bud)
+  assert.deepEqual(data, a)
+})
+
 test('the bud releases adjacent petals and the blades recover after a gust', () => {
   const calm = new Night(),
     windy = new Night()
@@ -180,6 +205,38 @@ test('a jammed margin stores curvature, springs past rest and settles as the nec
   })
 })
 
+test('a tucked seam releases in sections and leaves a local crease after the pressure has gone', () => {
+  const night = new Night()
+  const index = night
+    .seek(32 * FPS)
+    .blooms[0].petals.findIndex(
+      (p) => p.j && p.margin[2].slipped && p.margin[1].slipped && !p.margin[0].slipped && p.margin[1].crease > 0.02
+    )
+  assert.ok(index >= 0)
+  const blade = () => night.world.blooms[0].petals[index]
+  const seam = structuredClone(blade().margin)
+  night.seek(70 * FPS)
+  const b = blade()
+  assert.ok(b.margin.every((m) => m.slipped && Math.abs(m.held) < 0.0001))
+  assert.equal(b.margin[1].crease, seam[1].crease)
+  const lines = sections(b)
+  function skin(p, x) {
+    const point = V()
+    trace(p, 70, p.flex, lines, (i, line, row) => {
+      if (i !== Math.round(ROWS * 0.6)) return
+      const { across, height, pleat } = fold(p, line, x)
+      vertex(row, across, height, point, pleat)
+    })
+    return point
+  }
+  const flat = { ...b, margin: b.margin.map((m) => ({ ...m, crease: 0 })) }
+  assert.ok(skin(b, b.flank * 0.7).distanceTo(skin(flat, b.flank * 0.7)) > 0.005)
+  assert.deepEqual(skin(b, 0), skin(flat, 0))
+  night.seek(0)
+  assert.ok(blade().margin.every((m) => !m.crease && !m.slipped))
+  assert.deepEqual(night.seek(32 * FPS).blooms[0].petals[index].margin, seam)
+})
+
 test('opening carries each anther and its dust with the growing filament and replays exactly', () => {
   const night = new Night(),
     tex = new Texture()
@@ -241,4 +298,34 @@ test('the neck joins just the travelling drops and the meniscus follows the surf
   assert.ok(Math.abs(creepLevel.value - 0.43) < 0.0001)
   draw(40.15)
   assert.ok(bridge.value > 0 && bridge.value < 1)
+})
+
+test('each rolling drop focuses light independently, leaving no footprint in flight or after merging', () => {
+  const n = new Night(),
+    field = courtyard(new Texture()),
+    water = dewPass(field)
+  const shader = { uniforms: {}, vertexShader: '', fragmentShader: '' }
+  water.shade(shader)
+  const { contactDrops, waterFlux } = shader.uniforms
+  const { bed } = water.drops.material.uniforms
+  const draw = (t) => {
+    const w = n.seek(Math.round(t * FPS)).water
+    w.drops.forEach((d, i) => water.put(i, d.pos, d.r, d.normal, d.stretch, d.place === 'air', i, w))
+    return waterFlux.value.image.data.slice()
+  }
+  const before = draw(39),
+    { width } = waterFlux.value.image
+  for (const i of [0, 1]) {
+    assert.ok(contactDrops.value[i].w > 0)
+    assert.ok(before.some((value, k) => value > 110 && k % width >= width / 2 === Boolean(i)))
+  }
+  assert.notDeepEqual(draw(40.15), before)
+  assert.ok(Math.abs(bed.value[0].w) > 0.01)
+  draw(40.6)
+  assert.equal(contactDrops.value[1].w, 0)
+  draw(44.4)
+  assert.ok(contactDrops.value.every((d) => d.w === 0))
+  assert.notDeepEqual(draw(45), before)
+  assert.equal(bed.value[0].w, 0)
+  assert.deepEqual(draw(39), before)
 })

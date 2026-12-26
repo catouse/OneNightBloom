@@ -4,6 +4,8 @@ import { V } from './simulation.js'
 
 export const Y = V(0, 1, 0)
 export const Z = V(0, 0, 1)
+// Also visible to the close light camera. Keep the normal picking layer.
+export const MICRO_CASTERS = 1
 export const unit = new T.SphereGeometry(1, 20, 13)
 const transform = new T.Object3D()
 const tint = new T.Color()
@@ -104,7 +106,7 @@ export function dynamicTube(parent, segments, radius, material, sides = 6) {
     n = V(),
     tangent = V(),
     binormal = V()
-  return function update(points) {
+  function update(points) {
     const curve = new T.CatmullRomCurve3(points)
     binormal.copy(Z)
     for (let i = 0; i <= segments; i++) {
@@ -124,4 +126,6 @@ export function dynamicTube(parent, segments, radius, material, sides = 6) {
     position.needsUpdate = normal.needsUpdate = true
     g.boundingSphere = null
   }
+  update.mesh = m
+  return update
 }

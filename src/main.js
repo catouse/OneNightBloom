@@ -190,6 +190,7 @@ function run(maps) {
     garden.update(p, canvas.height, state.mode === 'scent')
     moth.update(p, w, rate)
     const shot = viewer.update(p, w, dt)
+    moth.detail(viewer.camera)
     pollen(p, w, state.grain, viewer.camera)
     flowers.forEach((f) => f.detail(viewer.camera))
     lights(viewer.camera, p.env, p.t)

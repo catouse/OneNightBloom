@@ -23,6 +23,8 @@ export function dewPair(canopy) {
     speed: 0,
     pos: V(),
     normal: V(0, 1, 0),
+    crossSlope: V(),
+    curvature: 0,
     velocity: V(),
     flow: V(),
     spread: 0,
@@ -44,7 +46,12 @@ function groove(f, water, petal) {
     (i, l, row) => {
       if (i < first - 2) return
       const point = ({ across, height, pleat }) => vertex(row, across, height, V(), pleat)
-      sites[i] = { pos: point(l.center), lateral: point(l.right).sub(point(l.left)) }
+      const pos = point(l.center),
+        right = point(l.right),
+        left = point(l.left)
+      const lateral = right.clone().sub(left)
+      const rise = right.add(left).multiplyScalar(0.5).sub(pos)
+      sites[i] = { pos, lateral, bend: rise.multiplyScalar(4 / Math.max(0.0001, lateral.lengthSq())) }
     },
     last
   )
@@ -58,7 +65,10 @@ function groove(f, water, petal) {
       .sub(sites[i - 1].pos)
       .normalize()
     const side = a.lateral.clone().lerp(b.lateral, fraction)
-    drop.normal.crossVectors(tangent, side).normalize().applyQuaternion(f.q)
+    drop.normal.crossVectors(tangent, side).normalize()
+    drop.curvature = clamp(a.bend.clone().lerp(b.bend, fraction).dot(drop.normal), -1.4, 1.4)
+    drop.crossSlope.copy(side).normalize().applyQuaternion(f.q)
+    drop.normal.applyQuaternion(f.q)
     drop.pos
       .copy(a.pos)
       .lerp(b.pos, fraction)
@@ -145,6 +155,7 @@ export function advanceWater(w, p) {
   water.bend += water.speed / FPS
   const q = bladePose(p.t, p.env, leafPhase, water.bend)
   if (large.place === 'air') {
+    large.curvature = 0
     const before = large.pos.clone()
     const t = (w.step - water.released) / FPS
     large.velocity.y -= 19.5 / FPS

@@ -7,6 +7,8 @@ import {
   ANTHER_OFFSET,
   STIGMA,
   STIGMA_OFFSET,
+  eyeCenter,
+  eyeAxis,
   inFlower,
   mix,
   onMoth,
@@ -20,6 +22,8 @@ export function visibleHit({ object, uv }) {
   if (object.isPoints || !object.visible || object.renderOrder < 0) return false
   const mask = object.material?.map?.userData.mask
   if (!mask || !object.material.alphaTest) return true
+  const edge = object.userData.trailing
+  if (edge && 1 - uv.y > edge[clamp(Math.floor(uv.x * edge.length), 0, edge.length - 1)]) return false
   const u = clamp(Math.floor(uv.x * mask.width), 0, mask.width - 1)
   const v = clamp(Math.floor((1 - uv.y) * mask.height), 0, mask.height - 1)
   return mask.data[(v * mask.width + u) * 4 + 3] >= object.material.alphaTest * 255
@@ -199,18 +203,16 @@ export function framing(mode, p, w, aspect, garden, dew, selected = 0) {
     const axis = onMoth(p.moth, V(0.14, 1.24, 0))
     const center = axis.lerp(p.moth.tip, 0.14 * p.moth.reach)
     const shot = view(center, 18.6, -0.13 + 0.31 * secondView, 0.022, 2.52)
-    const eye = onMoth(p.moth, V(-1.175, 0.116, 0.57))
+    const eye = onMoth(p.moth, eyeCenter(1).addScaledVector(eyeAxis(1), 0.194))
     shot.focusOffset = depthOffset(shot, eye.lerp(p.moth.mouth, 0.72 * p.moth.reach))
     return shot
   }
   if (mode === 'eye' || mode === 'farEye') {
     const s = mode === 'eye' ? 1 : -1
-    const eye = onMoth(p.moth, V(-1.175, 0.116, 0.38 * s))
-    const from = V(-0.36, 0.08, 0.935 * s)
-      .applyQuaternion(p.moth.q)
-      .normalize()
-    const shot = view(eye, 2.49, Math.atan2(from.x, from.z), Math.asin(from.y), 0.129)
-    shot.focusOffset = -0.224
+    const eye = onMoth(p.moth, eyeCenter(s))
+    const from = eyeAxis(s).applyQuaternion(p.moth.q)
+    const shot = view(eye, 2.49, Math.atan2(from.x, from.z), Math.asin(from.y), 0.163)
+    shot.focusOffset = -0.192
     return shot
   }
   if (mode === 'drop') {

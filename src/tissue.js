@@ -163,7 +163,7 @@ const lightThrough = T.ShaderChunk.lights_fragment_begin.replaceAll(
    RE_Direct( directLight,`
 )
 
-export function petalMaterial(silk, dew, petals) {
+export function petalMaterial(silk, dew, petals, exchange) {
   const vascular = ribs(petals)
   const material = new T.MeshStandardMaterial({
     map: silk,
@@ -180,14 +180,24 @@ export function petalMaterial(silk, dew, petals) {
     Object.assign(shader.uniforms, dew.field)
     shader.uniforms.anatomy = { value: tissueMap() }
     shader.uniforms.ribs = { value: vascular }
+    shader.uniforms.neighbours = { value: exchange }
     shader.vertexShader =
-      'attribute vec4 tissue, epidermis; varying vec4 vTissue, vSkin;\n' +
+      'uniform sampler2D neighbours; attribute vec4 tissue, epidermis; varying vec4 vTissue, vSkin, vExchange;\n' +
       shader.vertexShader.replace(
         '#include <begin_vertex>',
-        '#include <begin_vertex>\n vTissue=tissue; vSkin=epidermis;'
+        /* glsl */ `
+        #include <begin_vertex>
+        vTissue=tissue;
+        vSkin=epidermis;
+        vec2 dims=vec2(textureSize(neighbours,0));
+        float h=dims.y/(2.*${petals.length}.);
+        vec2 coord=(vec2(epidermis.w*(dims.x-1.),epidermis.x*h+uv.y*(h-1.))+.5)/dims;
+        vExchange=texture2D(neighbours,coord)*(255./64.);
+        vTissue.y=max(tissue.y,texture2D(neighbours,coord+vec2(0.,.5)).r);
+      `
       )
     shader.fragmentShader =
-      'uniform highp sampler2DArray ribs; uniform sampler2D anatomy; uniform float brightness, lamp, sunset; varying vec4 vTissue, vSkin;\n' +
+      'uniform highp sampler2DArray ribs; uniform sampler2D anatomy; uniform float brightness, lamp, sunset; varying vec4 vTissue, vSkin, vExchange;\n' +
       shader.fragmentShader
         .replace(
           '#include <map_fragment>',
@@ -240,9 +250,15 @@ export function petalMaterial(silk, dew, petals) {
           '#include <opaque_fragment>',
           /* glsl */ `
         float edge = pow(1.-min(1.,abs(dot(normal,normalize(vViewPosition)))),2.4);
-        vec3 filtered = diffuseColor.rgb * filterColor * through;
-        vec3 transmission = filtered * (.188+.113*lip+.055*edge)*(.78+.31*wet);
+        // A second sheet preferentially absorbs blue. Broad diffuse return
+        // draws its colour from the neighbours and responds to all lights.
+        vec3 pass = exp(-vExchange.w * vec3(.49,.64,.88));
+        vec3 returned = vExchange.rgb / (1. + .77*vExchange.w);
         vec3 ambient = reflectedLight.indirectDiffuse;
+        vec3 received = ambient*.81 + diffuseColor.rgb*(.038*scatter+.056*through);
+        vec3 bleed = returned*received*(.88+.32*wet)*(.67+.33*filterColor);
+        vec3 filtered = diffuseColor.rgb * filterColor * through * pass;
+        vec3 transmission = filtered * (.188+.113*lip+.055*edge)*(.78+.31*wet);
         // Broad green return from the foliage below, warm interreflection
         // inside the floral tube, cooler sky at the free translucent edges.
         float down = max(0.,-(normal * mat3(viewMatrix)).y);
@@ -251,7 +267,8 @@ export function petalMaterial(silk, dew, petals) {
         vec3 milk = diffuseColor.rgb*scatter*(.021+.049*(1.-filterColor))*(.79+.31*wet);
         vec3 sheen = edge*ambient*(.17+.39*wet)+(.044+.082*wet)*lip*through*filterColor;
         vec3 lit = outgoingLight*vec3(1.03,1.06,1.115) + transmission + milk + sheen + leaf;
-        outgoingLight = lit*(1.-press*vec3(.36,.34,.29)) + bounce*(1.-.26*press);
+        lit *= .72+.28*pass;
+        outgoingLight = lit*(1.-press*vec3(.32,.31,.27)) + (bounce+bleed)*(1.-.26*press);
         // Roll over the white shoulder in luminance so fine veins retain
         // their contrast even when a pale petal is lit from both sides.
         float y = dot(outgoingLight,vec3(.2126,.7152,.0722));

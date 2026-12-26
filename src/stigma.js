@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { LOBE, STIGMA, STIGMA_OFFSET, V, TAU, random, onMoth, smooth } from './anatomy.js'
-import { tube, combine, instance, instances } from './geometry.js'
+import { tube, combine, instance, instances, MICRO_CASTERS } from './geometry.js'
 
 const { cos, sin } = Math
 
@@ -113,6 +113,7 @@ export function stigma(core, rng, second, silk, dew) {
   shape.computeVertexNormals()
   const hairs = instances(core, secretion(silk, dew, true), 12 * 117 + active, shape, false)
   hairs.name = 'Stigma papillae'
+  hairs.layers.enable(MICRO_CASTERS)
   const tips = []
   const tint = new T.Color()
   let k = 0

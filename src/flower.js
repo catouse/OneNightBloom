@@ -9,52 +9,90 @@ import { layout, waterPetal, sections, fold, vertex, trace, tension, ROWS, COLS 
 const color = (v) => new T.Color(v)
 const { sin, cos, PI } = Math
 
-// Estimate the sky hidden by the next whorl. Two line segments per cross
-// section follow the cupped blade, including the margin that overlaps a seam.
-function shelter(petals, rows, cols, xyz, tissue) {
+// Adjacent whorls exchange light in both directions. Evaluate the cupped
+// cross sections on a coarse lattice, retaining colour and optical thickness
+// from the same tissue as the full mesh. Geometry is in flower coordinates.
+function shelter(petals, rows, cols, attributes) {
+  const { position, normal, color, epidermis, tissue } = attributes
+  const xyz = position.array,
+    normals = normal.array,
+    pigment = color.array
+  const skin = epidermis.array,
+    stress = tissue.array
+  // One narrow light map per blade. Bilinear filtering on the GPU
+  // reconstructs the smooth return between the sampled cross sections.
+  const width = Math.ceil(cols / 4) + 1,
+    height = Math.ceil(rows / 3) + 1
+  const samples = petals.length * height * width
+  const light = new Float32Array(4 * samples)
+  const data = new Uint8Array(8 * samples)
+  const exchange = new T.DataTexture(data, width, 2 * height * petals.length)
+  exchange.minFilter = exchange.magFilter = T.LinearFilter
+  const half = cols / 2
   const pairs = []
-  for (const outer of petals) {
-    for (const inner of petals) {
-      if (inner.j !== outer.j + 1 || cos(outer.a - inner.a) < 0.67) continue
-      for (let i = 0; i <= rows; i += 2) {
-        const j = Math.round((i * outer.len) / inner.len)
+  const offsets = Array.from({ length: width }, (_, i) => Math.round((i * cols) / (width - 1)))
+  for (const [id, blade] of petals.entries()) {
+    for (const neighbour of petals) {
+      if (Math.abs(neighbour.j - blade.j) !== 1 || cos(blade.a - neighbour.a) < 0.67) continue
+      for (let row = 0; row < height; row++) {
+        const i = Math.round((row * rows) / (height - 1))
+        const j = Math.round((i * blade.len) / neighbour.len)
         if (j > rows + 3) break
-        const a = outer.lines[i].k,
-          b = inner.lines[Math.min(rows, j)].k
-        pairs.push([a, b], [a, b + cols / 2])
+        const a = blade.lines[i].k,
+          b = neighbour.lines[Math.min(rows, j)].k + half
+        pairs.push({ a, b, inside: neighbour.j > blade.j, base: 4 * width * (row + id * height) })
       }
     }
   }
-  const start = V(),
-    across = V(),
-    delta = V()
-  return () => {
-    for (const [a, b] of pairs) {
-      start.fromArray(xyz, 3 * b)
-      across.fromArray(xyz, 3 * (b + cols / 2)).sub(start)
-      const inverse = 1 / Math.max(0.00001, across.lengthSq())
-      for (let k = a; k <= a + cols; k += 2) {
-        delta.fromArray(xyz, 3 * k).sub(start)
-        if (delta.lengthSq() > 18) continue
-        delta.addScaledVector(across, -clamp(delta.dot(across) * inverse))
+  const center = V(),
+    right = V(),
+    left = V(),
+    delta = V(),
+    face = V()
+  function shade() {
+    light.fill(0)
+    data.fill(0, light.length)
+    for (const { a, b, inside, base } of pairs) {
+      center.fromArray(xyz, 3 * b)
+      right.fromArray(xyz, 3 * (b + half)).sub(center)
+      left.fromArray(xyz, 3 * (b - half)).sub(center)
+      const r2 = right.lengthSq() + 0.00001,
+        l2 = left.lengthSq() + 0.00001
+      const area = (r2 + l2) * 0.5
+      for (let col = 0; col < width; col++) {
+        const k = a + offsets[col],
+          index = base + 4 * col
+        delta.fromArray(xyz, 3 * k).sub(center)
+        if (delta.lengthSq() > 21) continue
+        const u = clamp(delta.dot(right) / r2),
+          v = clamp(delta.dot(left) / l2)
+        const offset = u > v ? u : -v
+        delta.addScaledVector(u > v ? right : left, -Math.abs(offset))
         const d = delta.lengthSq()
-        if (d < 4.8) tissue[4 * k + 1] = Math.max(tissue[4 * k + 1], (1 - d / 4.8) ** 2)
+        if (d >= 5.8) continue
+        if (inside && d < 4.8) {
+          const shadow = light.length + index
+          data[shadow] = Math.max(data[shadow], 255 * (1 - d / 4.8) ** 2)
+        }
+        const site = b + Math.round(half * offset)
+        const incidence = Math.abs(face.fromArray(normals, 3 * site).dot(delta))
+        const facing = Math.abs(face.fromArray(normals, 3 * k).dot(delta))
+        const weight =
+          ((1 - d / 5.8) ** 2 * (0.32 + (0.68 * (incidence * facing + 0.025)) / (d + 0.025)) * area) /
+          (area + 0.32 * d + 0.009)
+        const thickness = (skin[4 * site + 2] * (1 - 0.39 * stress[4 * site])) / (1 + 0.38 * stress[4 * site + 3])
+        light[index] += weight * pigment[3 * site]
+        light[index + 1] += weight * pigment[3 * site + 1]
+        light[index + 2] += weight * pigment[3 * site + 2]
+        light[index + 3] += weight * thickness
       }
     }
-    // The penumbra is broader than two samples. Interpolate inside the
-    // fixed lattice and leave the original grid intact for veins and folds.
-    const pitch = 4 * (cols + 1)
-    for (const p of petals) {
-      if (p.j === 3) continue
-      for (let i = 0; i <= rows; i += 2) {
-        const start = 4 * p.lines[i].k + 1
-        for (let k = start + 4; k < start + pitch; k += 8) tissue[k] = 0.5 * (tissue[k - 4] + tissue[k + 4])
-        if (!i) continue
-        for (let k = start; k < start + pitch; k += 4)
-          tissue[k - pitch] = 0.5 * (tissue[k] + tissue[k - 2 * pitch])
-      }
-    }
+    // The first half packs colour and thickness at 64 levels per unit.
+    // The second holds the peak shelter from a blade on the inside.
+    for (let i = 0; i < light.length; i++) data[i] = Math.min(255, light[i] * 64 + 0.5)
+    exchange.needsUpdate = true
   }
+  return { shade, exchange }
 }
 
 // Longitudinal and transverse differences give a smooth normal without
@@ -157,9 +195,9 @@ function corolla(parent, silk, rng, second, dew) {
   geometry.setAttribute('uv', new T.BufferAttribute(uv, 2))
   geometry.setIndex(indices)
   geometry.boundingSphere = new T.Sphere(V(0, 0, 1), 16.4)
-  const material = petalMaterial(silk, dew, petals)
+  const { shade, exchange } = shelter(petals, rows, cols, geometry.attributes)
+  const material = petalMaterial(silk, dew, petals, exchange)
   const model = mesh(parent, geometry, material)
-  const shade = shelter(petals, rows, cols, positions, tissue)
   let lastCanopy, lastRevision
   const point = V()
   function grow(f) {
@@ -195,7 +233,7 @@ function corolla(parent, silk, rng, second, dew) {
       .fromArray(positions, k * 3)
       .addScaledVector(normal, radius * 0.49)
   }
-  return { grow, at, model, groove: waterPetal(petals) }
+  return { grow, at, model, exchange, groove: waterPetal(petals) }
 }
 
 const ivory = new T.MeshStandardMaterial({ color: 0xffdf8d, roughness: 0.55, emissive: 0x45230a })

@@ -25,6 +25,35 @@ vec3 radiance(vec2 uv,float z) {
 float random(vec2 p) {
   return fract(52.982 * fract(dot(p, vec2(.06711056,.00583715))));
 }
+uniform highp sampler2D nearShadow;
+uniform mat4 toLight;
+uniform float shadowSpan, shadowWeight;
+vec3 microShadow(vec2 uv, float z, float seed) {
+  if(shadowWeight==0. || abs(z-focus)>.19) return vec3(1.);
+  mat2 turn = mat2(-.73737, .67549, -.67549, -.73737);
+  vec2 axis=vec2(cos(seed),sin(seed));
+  vec4 q = toLight * vec4(uv*2.-1., texture2D(depth, uv).r*2.-1., 1.);
+  vec3 v = .5+.5*q.xyz/q.w;
+  vec3 border = abs(v-.5);
+  float weight = 1.-smoothstep(.4,.49,max(border.x,border.y));
+  weight *= smoothstep(.0,.057,v.z)*(1.-smoothstep(.22,.4,v.z));
+  if(weight<=0.) return vec3(1.);
+  // Light depth spans exactly one centimetre. Widen the penumbra
+  // with the gap to the blocker, fading long shadows into the wide map.
+  float gap = max(0., v.z-texture2D(nearShadow,v.xy).r);
+  float pixel = 1./float(textureSize(nearShadow,0).x);
+  float bias = .00041 + .81*pixel*shadowSpan;
+  float spread = pixel*1.55 + .119*min(gap,.06)/shadowSpan;
+  float sum = 0.;
+  for(int i=0; i<8; i++) {
+    vec2 point = v.xy + axis * spread * sqrt((float(i)+.5)/8.);
+    float d = v.z-texture2D(nearShadow,point).r;
+    sum += smoothstep(bias,2.15*bias,d)*(1.-smoothstep(.018,.117,d));
+    axis = turn * axis;
+  }
+  float darkness = sum * weight * shadowWeight * (1.-smoothstep(.09,.19,abs(z-focus))) / 8.;
+  return 1. - vec3(.56,.52,.45)*darkness;
+}
 `
 
 export const prefilter =
@@ -33,12 +62,15 @@ export const prefilter =
 void main(){
   vec3 rgb = vec3(0.), foreground = vec3(0.);
   float coverage = 0.;
+  vec3 shade = vec3(1.);
   vec4 coc;
   for(int i=0; i<4; i++){
     vec2 pos = st + (vec2(i%2,i/2)-.5)/viewport;
     float z = distanceAt(pos);
     coc[i] = circle(z);
-    vec3 sampleColor = radiance(pos,z);
+    // Preserve the same contact shadow as the surface leaves focus.
+    if(i==0 && shadowWeight>0.) shade=microShadow(pos,z,6.283*random(gl_FragCoord.xy));
+    vec3 sampleColor = radiance(pos,z)*shade;
     float w = smoothstep(0.48,2.4,-coc[i]*radius);
     rgb += sampleColor;
     foreground += sampleColor*w;

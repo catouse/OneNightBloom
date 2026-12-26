@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { ANTHER, ANTHER_OFFSET, STIGMA, STIGMA_OFFSET, V, FPS, inFlower, smooth, random } from './anatomy.js'
-import { mesh } from './geometry.js'
+import { mesh, MICRO_CASTERS } from './geometry.js'
 import { resistance } from './pollen.js'
 
 const organs = [ANTHER.clone().sub(ANTHER_OFFSET), STIGMA.clone().sub(STIGMA_OFFSET)]
@@ -131,7 +131,7 @@ export function coat(parent, hairs, material) {
   shaft.side = T.FrontSide
   shaft.roughness = 0.72
   shaft.emissive.set(0x27190c)
-  mesh(parent, geometry, shaft, false)
+  mesh(parent, geometry, shaft, false).layers.enable(MICRO_CASTERS)
   const delta = V(),
     bent = V(),
     local = V(),

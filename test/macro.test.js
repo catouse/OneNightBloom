@@ -1,14 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import * as T from 'three'
-import { Viewer, framing } from '../src/camera.js'
+import { Viewer, framing, visibleHit } from '../src/camera.js'
 import { Night, FPS, sample, pollenPoint, V, onMoth, inFlower } from '../src/simulation.js'
 import { wings } from '../src/wings.js'
+import { proboscisPoint } from '../src/proboscis.js'
 import { coat, shaftVertices } from '../src/coat.js'
 import { createFlower } from '../src/flower.js'
 import { createMoth, createPollen } from '../src/moth.js'
 import { courtyard } from '../src/courtyard.js'
-import { lighting } from '../src/optics.js'
+import { lighting, contactShadows } from '../src/optics.js'
+import { MICRO_CASTERS } from '../src/geometry.js'
 import { tissueMap } from '../src/tissue.js'
 import { shutter } from '../src/shutter.js'
 
@@ -25,6 +27,46 @@ function camera(width, height) {
   viewer.go('pollen', true)
   return viewer
 }
+
+test('the macro shadow volume tracks the real focus and excludes the garden in wide shots', () => {
+  const field = courtyard(null),
+    pass = contactShadows(field)
+  const scene = new T.Scene()
+  const eye = new T.PerspectiveCamera(32, 1.5, 0.02, 84)
+  const center = V(5, 3, 2)
+  eye.position.copy(center).add(V(1.5, 0, 0))
+  eye.lookAt(center)
+  eye.updateMatrixWorld()
+  let renders = 0
+  const renderer = {
+    shadowMap: { enabled: true },
+    setRenderTarget() {},
+    clearDepth() {},
+    render(s, c) {
+      assert.equal(s.overrideMaterial.colorWrite, false)
+      assert.equal(c.layers.isEnabled(0), false)
+      assert.equal(c.layers.isEnabled(MICRO_CASTERS), true)
+      assert.equal(this.shadowMap.enabled, false)
+      renders++
+    },
+  }
+  pass.draw(renderer, scene, eye, 12)
+  assert.equal(renders, 0)
+  pass.draw(renderer, scene, eye, 1.5)
+  assert.equal(renders, 1)
+  assert.equal(renderer.shadowMap.enabled, true)
+  assert.equal(scene.overrideMaterial, null)
+  const site = center.clone().project(eye).applyMatrix4(pass.uniforms.toLight.value)
+  assert.ok(Math.hypot(site.x, site.y) < 0.00001)
+  const blocker = center
+    .clone()
+    .addScaledVector(field.moonDir.value, 0.02)
+    .project(eye)
+    .applyMatrix4(pass.uniforms.toLight.value)
+  assert.ok(Math.abs(site.z - blocker.z - 0.04) < 1e-6)
+  pass.draw(renderer, scene, eye, 3)
+  assert.equal(pass.uniforms.shadowWeight.value, 0)
+})
 
 test('the petal atlas separates branching veins from the seamless epidermis', () => {
   const map = tissueMap()
@@ -141,6 +183,42 @@ test('exposure follows the last blade surface and only airborne grains, resettin
   shot(41)
   assert.equal(previous.getX(0), positions.getX(0))
   assert.equal(dust.visible, false)
+})
+
+test('each worn wing margin carries its fringe through the beat and exposes its notches to picking', () => {
+  const atlas = new T.Texture()
+  const data = new Uint8Array(192 * 192 * 4)
+  for (let y = 12; y < 177; y++)
+    for (let x = 6; x < 186; x++) {
+      if (y < 74 || y > 107) data[4 * (y * 192 + x) + 3] = 255
+    }
+  atlas.userData.mask = { width: 192, height: 192, data }
+  const group = new T.Group()
+  const move = wings(group, atlas)
+  const p = sample(new Night().world)
+  const [wing, hairs] = group.children[1].children
+  const edge = wing.userData.trailing
+  assert.notDeepEqual(edge, group.children[3].children[0].userData.trailing)
+  const notch = edge.findIndex((y, i) => i > 256 && i < 946 && y < 0.374)
+  assert.ok(notch > 0)
+  const visible = (y) => visibleHit({ object: wing, uv: new T.Vector2((notch + 0.5) / edge.length, 1 - y) })
+  assert.ok(!visible(0.38) && visible(0.338))
+  const points = hairs.geometry.attributes.position
+  const check = (t) => {
+    move(t, p.moth, p.env, 0)
+    for (let i = 0; i < points.count; i += 183) {
+      const root = V()
+        .fromBufferAttribute(points, i)
+        .lerp(V().fromBufferAttribute(points, i + 1), 0.5)
+      const ray = new T.Raycaster(root.clone().add(V(0, 3, 0)), V(0, -1, 0))
+      const [hit] = ray.intersectObject(wing, false)
+      assert.ok(hit && root.distanceTo(hit.point) < 0.00001)
+    }
+    return points.array.slice()
+  }
+  const still = check(70)
+  assert.notDeepEqual(check(70.15), still)
+  assert.deepEqual(check(70), still)
 })
 
 test('the wing flexes at its tip, with a shutter trail only during playback', () => {
@@ -308,6 +386,86 @@ function visit() {
   return { at, flowers, moth, night }
 }
 
+test('the proboscis pays out from the base and retracts continuously, including an aborted approach', () => {
+  const { night, moth, at } = visit()
+  const tube = moth.group.getObjectByName('Proboscis').geometry
+  const { radialSegments: sides, heightSegments: rows } = tube.parameters
+  function inspect(t) {
+    const { moth: m } = at(t)
+    let prev,
+      arc = 0
+    for (let i = 0; i <= rows; i++) {
+      const point = V()
+      for (let j = 0; j < sides; j++)
+        point.add(V().fromBufferAttribute(tube.attributes.position, i * (sides + 1) + j))
+      point.divideScalar(sides)
+      if (!i) assert.ok(onMoth(m, point).distanceTo(m.mouth) < 1e-6)
+      if (prev) arc += point.distanceTo(prev)
+      prev = point
+    }
+    assert.ok(Math.abs(arc - 5.53) < 0.045, 'length at ' + t + ' is ' + arc)
+    assert.ok(onMoth(m, prev).distanceTo(m.tip) < 1e-6)
+    return m.tube.paid
+  }
+  assert.equal(inspect(70), 0)
+  const half = inspect(72.5)
+  assert.ok(half > 0.2 && half < 0.7)
+  assert.equal(inspect(75.2), 1)
+  assert.ok(inspect(81.7) > 0.1 && inspect(81.8) < 1)
+  assert.equal(inspect(83), 0)
+  assert.equal(inspect(106), 1)
+  assert.equal(inspect(72.5), half)
+  night.act('wind')
+  const withdrawing = inspect(72.8)
+  assert.equal(night.world.state, 'withdraw')
+  const partial = inspect(73.3)
+  assert.ok(partial > 0 && partial < withdrawing)
+  assert.equal(inspect(74.3), 0)
+})
+
+test('the withdrawing proboscis clears the tracked grain even between simulation steps after a crosswind', () => {
+  const n = new Night()
+  n.seek(86 * FPS)
+  n.act('wind')
+  const departure = n.seek(120 * FPS).events.find((e) => e.state === 'leave')
+  const ray = new T.Ray()
+  for (let i = 0; i <= FPS * 4; i++) {
+    const tick = departure.step + i / 4
+    const world = n.seek(Math.floor(tick))
+    const p = sample(world, tick / FPS)
+    const shot = framing('pollen', p, world, 390 / 844)
+    ray.origin.copy(shot.center)
+    ray.direction.setFromSphericalCoords(1, Math.PI / 2 - shot.pitch, shot.yaw)
+    for (let j = 0; j <= 128; j++) {
+      const point = onMoth(p.moth, proboscisPoint(p.moth.tube, j / 128))
+      assert.ok(ray.distanceToPoint(point) > 0.054, 'tube crossed the grain at ' + p.t)
+    }
+  }
+})
+
+test('both exposed corneas can be picked, with scales and spiracles reserved for close views', () => {
+  const { moth, night, at } = visit()
+  const p = at(64)
+  const camera = new T.PerspectiveCamera()
+  const fine = moth.group.children.filter((o) => o.name === 'Orbital scales')
+  assert.equal(fine.length, 2)
+  fine.push(moth.group.getObjectByName('Spiracles'), moth.group.getObjectByName('Sensilla'))
+  camera.position.copy(p.moth.pos).add(V(0, 0, 48))
+  moth.detail(camera)
+  assert.ok(fine.every((o) => !o.visible))
+  moth.group.updateMatrixWorld()
+  for (const side of ['eye', 'farEye']) {
+    const shot = framing(side, p, night.world, 16 / 9)
+    camera.position.setFromSphericalCoords(shot.distance, Math.PI / 2 - shot.pitch, shot.yaw).add(shot.center)
+    moth.detail(camera)
+    assert.ok(fine.every((o) => o.visible))
+    const ray = new T.Raycaster(camera.position, shot.center.clone().sub(camera.position).normalize())
+    const [hit] = ray.intersectObject(moth.group)
+    assert.equal(hit.object.userData.subject, side)
+    assert.ok(hit.object.material.isShaderMaterial)
+  }
+})
+
 test('six separate tarsi load the anthers they touch and the stems recover even after an interruption', () => {
   const { at, flowers, moth, night } = visit()
   const legs = moth.group.children.filter((c) => c.geometry?.parameters?.heightSegments === 21)
@@ -315,6 +473,8 @@ test('six separate tarsi load the anthers they touch and the stems recover even 
   at(71)
   const rest = flowers[0].holds.map((p) => p.clone())
   const pressed = at(76)
+  const claws = moth.group.getObjectByName('Tarsal claws')
+  assert.equal(claws.count, 12)
   const check = (p, index) => {
     const f = p.flowers[index]
     const holds = flowers[index].holds
@@ -325,6 +485,9 @@ test('six separate tarsi load the anthers they touch and the stems recover even 
       for (let j = 0; j < 8; j++) center.add(V().fromBufferAttribute(attr, attr.count - 9 + j))
       const foot = onMoth(p.moth, center.multiplyScalar(1 / 8))
       assert.ok(foot.distanceTo(inFlower(f, holds[i])) < 0.00001)
+      const roots = [0, 1].map((j) => V().fromArray(claws.instanceMatrix.array, (i * 2 + j) * 16 + 12))
+      assert.ok(roots[0].distanceTo(roots[1]) > 0.01)
+      assert.ok(roots.every((v) => v.distanceTo(center) < 0.032))
     }
   }
   check(pressed, 0)

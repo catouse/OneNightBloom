@@ -30,6 +30,8 @@ export const ANTHER = V(2.48, -0.77, 6.14)
 export const STIGMA = V(0.21, 0.96, 7.24)
 export const COAT = V(-0.275, -0.746, 0.18)
 export const MOUTH = V(-1.35, -0.23, 0.055)
+export const eyeCenter = (side) => V(-1.202, 0.094, 0.344 * side)
+export const eyeAxis = (side) => V(-0.36, 0.086, 0.935 * side).normalize()
 export const ANTHER_OFFSET = V(-0.024, 0.074, 0.109)
 export const lip = { axis: V(1, -0.04, -0.22).normalize(), radius: 0.107, length: 0.253 }
 export const LOBE = V(0.168, 0.096, 0.083)
