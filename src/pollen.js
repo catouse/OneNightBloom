@@ -10,6 +10,7 @@ import {
   inFlower,
   onMoth,
   random,
+  clamp,
   smooth,
 } from './anatomy.js'
 import { bladePose, catchers, leafContact } from './blade.js'
@@ -90,6 +91,35 @@ export const fiberHeight = (density) => 0.083 + 0.084 * density
 
 const coatDistance = (v) => 0.72 * (hypot(v.x / 0.952, v.y / 0.72, v.z / 0.705) - 1)
 
+// Project the last little roll onto the receiving surface. The coat holds
+// the grain in its nap; the wet lobe pushes back as the papillae compress.
+function adhere(g, local, receiving, scale) {
+  const normal = local.clone()
+  const radius = g.radius / scale
+  let seat = 0
+  if (receiving) {
+    const d = local.clone().sub(lobe)
+    normal.copy(d).divide(LOBE).divide(LOBE).normalize()
+    const gap = d.dot(normal) * (1 - 1 / Math.max(0.001, d.clone().divide(LOBE).length()))
+    seat = clamp(0.83 * radius + 0.009 - gap, -0.016, 0.029)
+  } else normal.multiply(V(0.57, 1, 1.043)).normalize()
+  const spin = (receiving ? -0.31 : 0.19) * (0.68 + g.tack * 0.53)
+  const tangent = V(1, -0.04, -0.22).projectOnPlane(normal).normalize()
+  g.roll = { delta: tangent.multiplyScalar(spin * radius).addScaledVector(normal, seat), spin }
+}
+
+function settle(g, step) {
+  const age = (step - (g.deposited ?? g.picked)) / FPS
+  const fraction = smooth(0, 0.39, age) - smooth(0, 0.39, age - 1 / FPS)
+  g.local.addScaledVector(g.roll.delta, fraction)
+  g.spin += fraction * g.roll.spin
+  if (age >= 0.39) g.roll = null
+}
+
+export function resistance(g, receiving) {
+  return (receiving ? 0.46 + g.tack : 1.49 - g.tack) * (0.013 / g.radius)
+}
+
 export function brush(w, p) {
   const receiving = w.target === 1
   const host = receiving ? p.flowers[1] : p.moth
@@ -113,9 +143,11 @@ export function brush(w, p) {
     }
     const grip = receiving ? 1.28 - 0.57 * fiber : 0.54 + 0.72 * fiber
     g.dose += (grip * smooth(0, 0.04, compression) * (1 - p.env.wind * 0.66)) / FPS
-    const resistance = (receiving ? 0.46 + g.tack : 1.49 - g.tack) * (0.013 / g.radius)
-    if (g.dose < resistance) continue
+    if (g.dose < resistance(g, receiving)) continue
     // Changing coordinates leaves the centre at the very same world point.
+    if (receiving) g.shed = g.local.clone()
+    else g.socket = local.clone()
+    adhere(g, local, receiving, scale)
     g.local.copy(local)
     g.shear = 0
     g.dose = 0
@@ -166,6 +198,7 @@ function keepApart(grains, p) {
 export function carry(w, p) {
   const { wind, air } = p.env
   for (const g of w.pollen) {
+    if (g.roll) settle(g, w.step)
     if (g.place === 'air') {
       const prior = g.local.clone()
       g.velocity.lerp(V(air.x * 0.56, -1.8 - g.radius * 24, air.z * 0.7), 0.074)
@@ -208,7 +241,9 @@ export function carry(w, p) {
       g.spin += slip / g.radius
     }
     if (g.shear > 0.32 + g.patch * 0.46 + grip * 0.25) {
+      g.roll = null
       g.released = w.step
+      g.shed = g.local.clone()
       g.place = 'air'
       g.rotation = p.moth.q.clone()
       g.velocity = air.clone().multiplyScalar(0.32).addScaledVector(w.velocity, 0.32)

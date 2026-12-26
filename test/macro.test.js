@@ -2,11 +2,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import * as T from 'three'
 import { Viewer, framing } from '../src/camera.js'
-import { Night, FPS, sample, pollenPoint, V } from '../src/simulation.js'
+import { Night, FPS, sample, pollenPoint, V, onMoth, inFlower } from '../src/simulation.js'
 import { wings } from '../src/wings.js'
-import { coat } from '../src/coat.js'
+import { coat, shaftVertices } from '../src/coat.js'
 import { createFlower } from '../src/flower.js'
 import { createMoth, createPollen } from '../src/moth.js'
+import { courtyard } from '../src/courtyard.js'
+import { lighting } from '../src/optics.js'
 import { tissueMap } from '../src/tissue.js'
 
 function camera(width, height) {
@@ -118,8 +120,9 @@ test('a grain compresses a hair at its free end and the hair recovers after rele
   const w = { target: 0, pollen: [grain] }
   bend(p, w)
   assert.equal(position.getY(0), before[1])
-  assert.ok(position.getY(6) > before[19] + 0.03)
-  assert.ok(Math.abs(position.getY(6) - grain.local.y - grain.radius) < 1e-6)
+  const tip = position.count - 1
+  assert.ok(position.getY(tip) > before.at(-2) + 0.03)
+  assert.ok(Math.abs(position.getY(tip) - grain.local.y - grain.radius) < 1e-6)
   grain.place = 'air'
   bend(p, w)
   assert.deepEqual(position.array, before)
@@ -190,4 +193,130 @@ test('the second grain remains visible between the legs before and after pickup'
     ray.set(lens, target.sub(lens).normalize())
     assert.equal(ray.intersectObjects([neighbors, moth.group, donor.group], true).length, 0, 'at ' + t)
   }
+})
+
+test('the canopy moves with wind while light and reflections stay in garden space across lenses', () => {
+  const scene = new T.Scene(),
+    lens = new T.PerspectiveCamera()
+  const field = courtyard(new T.Texture())
+  const canopy = new T.Texture()
+  const light = lighting(scene, field, canopy)
+  const projector = scene.children.find((o) => o.isSpotLight)
+  assert.equal(projector.map, canopy)
+  const n = new Night()
+  const p = sample(n.seek(50 * FPS))
+  light(lens, p.env, p.t)
+  const pos = projector.position.clone()
+  const sky = field.moon.value.clone()
+  const warmth = field.lantern.value.clone()
+  lens.position.set(5, 2, -4)
+  lens.lookAt(V(0, 0, 0))
+  light(lens, p.env, p.t)
+  assert.deepEqual(pos, projector.position)
+  assert.deepEqual(sky, field.moon.value)
+  light(lens, { ...p.env, wind: 1, gust: 1, lamp: 1 }, p.t)
+  assert.ok(pos.distanceTo(projector.position) > 1)
+  assert.ok(field.lantern.value.r > warmth.r)
+  const beam = projector.position.clone().sub(projector.target.position).normalize()
+  assert.ok(beam.distanceTo(field.moonDir.value) < 1e-8)
+  light(lens, p.env, p.t)
+  assert.deepEqual(pos, projector.position)
+})
+
+function visit() {
+  const scene = new T.Scene(),
+    tex = new T.Texture(),
+    night = new Night()
+  const maps = { silk: tex, pollen: tex, wings: tex, fur: tex }
+  const flowers = [false, true].map((second) => createFlower(scene, maps, second, 528, { reserve() {}, put() {} }))
+  const moth = createMoth(scene, maps, 528, flowers)
+  const at = (t) => {
+    const w = night.seek(Math.round(t * FPS)),
+      p = sample(w)
+    flowers.forEach((flower, i) => flower.update(p.flowers[i], p.env))
+    moth.update(p, w)
+    return p
+  }
+  return { at, flowers, moth, night }
+}
+
+test('six separate tarsi load the anthers they touch and the stems recover even after an interruption', () => {
+  const { at, flowers, moth, night } = visit()
+  const legs = moth.group.children.filter((c) => c.geometry?.parameters?.heightSegments === 21)
+  assert.equal(legs.length, 6)
+  at(71)
+  const rest = flowers[0].holds.map((p) => p.clone())
+  const pressed = at(76)
+  const check = (p, index) => {
+    const f = p.flowers[index]
+    const holds = flowers[index].holds
+    assert.equal(new Set(holds).size, 6)
+    for (let i = 0; i < 6; i++) {
+      const attr = legs[i].geometry.attributes.position
+      const center = V()
+      for (let j = 0; j < 8; j++) center.add(V().fromBufferAttribute(attr, attr.count - 9 + j))
+      const foot = onMoth(p.moth, center.multiplyScalar(1 / 8))
+      assert.ok(foot.distanceTo(inFlower(f, holds[i])) < 0.00001)
+    }
+  }
+  check(pressed, 0)
+  const loads = flowers[0].holds.map((p, i) => p.distanceTo(rest[i]))
+  assert.ok(loads.every((d) => d > 0.09 && d < 0.28))
+  night.act('wind')
+  const leaving = at(76.36)
+  assert.equal(leaving.moth.supportTarget, 0)
+  assert.equal(night.world.target, 1)
+  assert.ok(leaving.flowers[0].canopy.feet.some((f) => f.load > 0.1))
+  at(80)
+  assert.deepEqual(flowers[0].holds, rest)
+  check(at(105), 1)
+  check(at(76), 0)
+  assert.deepEqual(
+    flowers[0].holds.map((p, i) => p.distanceTo(rest[i])),
+    loads
+  )
+})
+
+test('grains roll into actual guard hairs, leave a stain and bend the receptive papillae locally', () => {
+  const { at, flowers, moth, night } = visit()
+  const coat = moth.group.children.find(
+    (c) =>
+      c.geometry?.attributes.position.usage === T.DynamicDrawUsage && c.geometry.attributes.position.count > 1000
+  ).geometry.attributes
+  const cells = flowers[1].core.children.find(
+    (c) => c.isInstancedMesh && c.geometry.parameters?.widthSegments === 7
+  )
+  const before = cells.instanceMatrix.array.slice()
+  const clean = coat.color.array.slice()
+  at(75.12)
+  const start = night.world.pollen[0].local.clone()
+  at(75.6)
+  const grain = night.world.pollen[0]
+  assert.ok(start.distanceTo(grain.local) > 0.004 && start.distanceTo(grain.local) < grain.radius)
+  for (const t of [79, 88, 104.8]) {
+    at(t)
+    for (const g of night.world.pollen) {
+      if (g.place !== 'coat') continue
+      let count = 0
+      for (let i = shaftVertices - 1; i < coat.position.count; i += shaftVertices) {
+        const d = V().fromBufferAttribute(coat.position, i).distanceTo(g.local)
+        if (Math.abs(d - g.radius) < 1e-6) count++
+      }
+      assert.ok(count >= 3, 'missing contact for grain ' + g.id + ' at ' + t)
+    }
+  }
+  at(106)
+  assert.equal(night.world.pollen[0].place, 'stigma')
+  assert.notDeepEqual(coat.color.array, clean)
+  const wet = cells.instanceMatrix.array.slice()
+  let moved = 0
+  for (let i = 0; i < wet.length; i += 16) {
+    if (wet[i + 13] !== before[i + 13]) moved++
+  }
+  assert.ok(moved > 3 && moved < cells.count / 3)
+  at(72)
+  assert.deepEqual(coat.color.array, clean)
+  assert.deepEqual(cells.instanceMatrix.array, before)
+  at(106)
+  assert.deepEqual(cells.instanceMatrix.array, wet)
 })

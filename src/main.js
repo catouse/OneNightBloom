@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { courtyard, overhang } from './courtyard.js'
 import { createOptics, lighting } from './optics.js'
 import { createMoth, createPollen } from './moth.js'
 import { createGarden } from './garden.js'
@@ -36,9 +37,10 @@ async function prepare() {
 }
 
 function run(maps) {
-  const optics = createOptics(canvas, maps.garden)
+  maps.field = courtyard(maps.garden)
+  const optics = createOptics(canvas, maps.field)
   const scene = new T.Scene()
-  const lights = lighting(scene, maps.garden)
+  const lights = lighting(scene, maps.field, overhang(maps.leaf))
   const flowers = [false, true].map((second) => createFlower(scene, maps, second, seed, optics.dew))
   const garden = createGarden(scene, maps.leaf, seed, optics.dew, maps.moss)
   const moth = createMoth(scene, maps, seed, flowers)
@@ -186,7 +188,7 @@ function run(maps) {
     const shot = viewer.update(p, w, dt)
     pollen(p, w, state.grain, viewer.camera)
     flowers.forEach((f) => f.detail(viewer.camera))
-    lights(viewer.camera, p.env, shot.focus)
+    lights(viewer.camera, p.env, p.t)
     optics.draw(scene, viewer.camera, shot.focus, shot.spread)
     ui.update(p, w, state, shot)
     if (!loading.hidden) loading.hidden = true

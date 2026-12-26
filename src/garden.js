@@ -370,6 +370,7 @@ export function createGarden(scene, leaf, seed, dew, bark) {
       #include <opaque_fragment>
     `
     )
+    dew.wet(shader)
     dew.shade(shader)
   }
   const blades = [
@@ -411,7 +412,9 @@ export function createGarden(scene, leaf, seed, dew, bark) {
     update(p, h, showScent = false) {
       for (const blade of blades) blade.motion(p.t, p.env)
       landingLeaf.motion(p.t, p.env, p.water.bend)
-      p.water.drops.forEach((d, i) => dew.put(flowing[i], d.pos, d.r, d.normal, d.stretch, d.place === 'air', i))
+      p.water.drops.forEach((d, i) =>
+        dew.put(flowing[i], d.pos, d.r, d.normal, d.stretch, d.place === 'air', i, p.water)
+      )
       for (let i = 0; i < stems.length; i++) stems[i](p.flowers[i])
       beetle.update(p)
       for (const move of lanterns) move(p)

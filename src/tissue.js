@@ -116,12 +116,13 @@ export function petalMaterial(silk, dew) {
     depthWrite: true,
   })
   material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, dew.field)
     shader.uniforms.anatomy = { value: tissueMap() }
     shader.vertexShader =
       'attribute vec4 tissue; varying vec4 vTissue;\n' +
       shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vTissue=tissue;')
     shader.fragmentShader =
-      'uniform sampler2D anatomy; varying vec4 vTissue;\n' +
+      'uniform sampler2D anatomy; uniform float brightness, lamp, sunset; varying vec4 vTissue;\n' +
       shader.fragmentShader
         .replace(
           '#include <normal_fragment_maps>',
@@ -129,19 +130,20 @@ export function petalMaterial(silk, dew) {
         float v = vMapUv.y;
         float phase = vTissue.z;
         float lip = smoothstep(.3,1.,vTissue.x);
-        float press = vTissue.y * (.37 + .63*vTissue.x);
+        float press = vTissue.y * (.84 + .16*vTissue.x);
         float base = 1.-smoothstep(.0,.47,v);
+        float heart = 1.-smoothstep(.06,.57,v);
         vec2 veinUv = vec2(.5+(vMapUv.x-.5)*(.95+.072*cos(phase)), v);
         veinUv.x += (.009*sin(v*10.+phase)+.003*sin(v*23.+9.*vMapUv.x+phase));
         vec2 vein = texture2D(anatomy,veinUv).rg;
         vec2 cellUv = vec2(veinUv.x*3.32, v*6.17) + vec2(.21,.43)*phase;
         vec2 cell = texture2D(anatomy,cellUv).ba;
-        float relief = bumpScale * texture2D(map,vMapUv).r + .26*vein.g + .105*vein.r + .131*cell.x;
+        float relief = bumpScale * texture2D(map,vMapUv).r + .23*vein.g + .105*vein.r + .105*cell.x;
         normal = perturbNormalArb(-vViewPosition,normal,vec2(dFdx(relief),dFdy(relief)),faceDirection);
         float wall = vTissue.w * (.78 + .81*base - .43*lip + .30*vein.r + .15*cell.x);
         vec3 filterColor = exp(-wall * vec3(.72,.84,1.09));
         float blemish = smoothstep(.85,.98,cell.y) * smoothstep(.28,1.,vTissue.x);
-        diffuseColor.rgb *= (1. + .134*(cell.y-.5)+.105*(cell.x-.56));
+        diffuseColor.rgb *= (1. + .163*(cell.y-.5)+.126*(cell.x-.56));
         diffuseColor.rgb *= 1.+.155*vein.g-vec3(.298,.337,.38)*vein.r-vec3(.07,.19,.33)*blemish;
         roughnessFactor = clamp(roughnessFactor+.13*(cell.y-.5)-.065*vein.g,.3,.59);
         vec3 through = vec3(0.);
@@ -153,13 +155,21 @@ export function petalMaterial(silk, dew) {
           /* glsl */ `
         float edge = pow(1.-min(1.,abs(dot(normal,normalize(vViewPosition)))),2.4);
         vec3 filtered = diffuseColor.rgb * filterColor * through;
-        vec3 transmission = filtered * (.24+.133*lip+.105*edge);
+        vec3 transmission = filtered * (.193+.161*lip+.112*edge);
         vec3 ambient = reflectedLight.indirectDiffuse;
-        // A warm bounce from the throat, and a fine grazing sheen at the margin.
-        vec3 bounce = base*diffuseColor.rgb*vec3(.49,.245,.069);
-        outgoingLight = outgoingLight * vec3(1.13,1.18,1.24) + transmission + bounce;
-        outgoingLight += (.29*edge+.41*lip)*ambient + vec3(.079,.124,.18)*pow(vTissue.x,5.);
-        outgoingLight *= 1.-press*.32;
+        // Broad green return from the foliage below, warm interreflection
+        // inside the floral tube, cooler sky at the free translucent edges.
+        float down = max(0.,-(normal * mat3(viewMatrix)).y);
+        vec3 leaf = down*down*diffuseColor.rgb*vec3(.048,.113,.069)*(.4+brightness);
+        vec3 bounce = heart*diffuseColor.rgb*vec3(.58,.242,.053)*(.48+.82*lamp+.53*sunset);
+        vec3 sheen = (.21*edge+.27*lip)*ambient + vec3(.064,.089,.113)*pow(vTissue.x,5.);
+        vec3 lit = outgoingLight*vec3(1.09,1.14,1.21) + transmission + sheen + leaf;
+        outgoingLight = lit*(1.-press*vec3(.36,.34,.29)) + bounce*(1.-.26*press);
+        // Roll over the white shoulder in luminance so fine veins retain
+        // their contrast even when a pale petal is lit from both sides.
+        float y = dot(outgoingLight,vec3(.2126,.7152,.0722));
+        float excess = max(0.,y-.43);
+        outgoingLight *= (1. + .43*excess)/(1. + .84*excess);
         diffuseColor.a = 1. - clamp(.18*filterColor.g*(.52+.51*lip+.27*length(through)),.018,.22)*(1.-press);
         #include <opaque_fragment>
       `

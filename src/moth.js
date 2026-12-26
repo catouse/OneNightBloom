@@ -1,10 +1,10 @@
 import * as T from 'three'
+import { reflectedGarden } from './courtyard.js'
 import { fiberHeight, fibers } from './pollen.js'
 import {
   FPS,
   clamp,
   pollenPoint,
-  contact,
   GRAINS,
   inFlower,
   mix,
@@ -27,12 +27,11 @@ const umber = new T.MeshStandardMaterial({ color: 0x442817, roughness: 0.63 })
 const beige = new T.MeshStandardMaterial({ color: 0xd3a165, roughness: 0.62 })
 const chitin = new T.MeshStandardMaterial({ color: 0x28190e, roughness: 0.45, side: T.DoubleSide })
 
-function eyes(head, garden) {
+function eyes(head, field) {
   const petals = [new T.Vector4(), new T.Vector4()]
   const axes = [V(), V()]
-  const light = { value: 0.4 }
   const eye = new T.ShaderMaterial({
-    uniforms: { garden: { value: garden }, petals: { value: petals }, axes: { value: axes }, light },
+    uniforms: { ...field, petals: { value: petals }, axes: { value: axes } },
     vertexShader: /* glsl */ `
       varying vec3 n,view,tangent;
       varying vec2 v;
@@ -45,13 +44,14 @@ function eyes(head, garden) {
         gl_Position=projectionMatrix*mv;
       }
     `,
-    fragmentShader: /* glsl */ `
+    fragmentShader:
+      reflectedGarden +
+      /* glsl */ `
       varying vec3 n,view,tangent;
       varying vec2 v;
-      uniform sampler2D garden;
       uniform vec4 petals[2];
       uniform vec3 axes[2];
-      uniform float light;
+
 
       void main(){
         vec2 p=v*vec2(116.,58.);
@@ -73,14 +73,14 @@ function eyes(head, garden) {
         vec3 N=normalize(axis+detail*(tilt.x*T+tilt.y*B));
         vec3 R=reflect(-V,N);
         vec3 world=(vec4(R,0.)*viewMatrix).xyz;
-        vec2 uv=.5+vec2(atan(world.x,world.z)*.159155,asin(clamp(world.y,-1.,1.))*.31831);
-        vec3 trees=textureLod(garden,uv,1.36).rgb;
+        float light=brightness;
+        vec3 trees=gardenReflection(world,1.45);
         float edge=1.-clamp(dot(axis,V),0.,1.);
         float pupil=smoothstep(.923,.998,dot(axis,V));
         float tint=clamp(.25+1.46*edge+detail*(dye-.5)*.29,0.,1.);
         vec3 c=mix(vec3(.039,.021,.007),vec3(.014,.042,.054),tint);
         c*= (1.-.85*pupil)*(.69+light)*(.96-.36*seam+.19*detail*(dye-.5));
-        c+=trees*(.49+1.22*edge)*(.35+1.45*light);
+        c+=trees*(.134+.51*edge);
         for(int i=0;i<2;i++){
           vec4 bloom=petals[i];
           float facing=dot(bloom.xyz,world);
@@ -93,9 +93,7 @@ function eyes(head, garden) {
           vec3 tint=mix(vec3(.55,.33,.057),vec3(.38,.45,.5),smoothstep(.12,.42,r));
           c+=tint*light*petal*(.62+.18*radial+.22*sin(19.*a-r));
         }
-        float spec=pow(max(0.,dot(R,normalize(vec3(-.43,.76,.58)))),65.);
-        float rim=pow(max(0.,dot(world,normalize(vec3(.52,.62,-.84)))),18.);
-        c+=vec3(.87,.94,1.)*(.45+light)*2.25*spec+vec3(.35,.66,1.)*rim;
+        c+=glints(world,87.)*(.37+.46*edge);
         c+=vec3(.035,.083,.115)*pow(edge,2.3);
         c*=1.-.17*seam;
         gl_FragColor=vec4(c,1.);
@@ -109,7 +107,6 @@ function eyes(head, garden) {
     o.userData.subject = side === 1 ? 'eye' : 'farEye'
   }
   return (p) => {
-    light.value = p.env.brightness
     const head = onMoth(p.moth, V(-1.175, 0.116, 0))
     p.flowers.forEach((f, i) => {
       const center = inFlower(f, V(0, 0, 3.7)).sub(head)
@@ -303,7 +300,6 @@ function legs(group, flowers) {
       const root = V(-0.59 + j * 0.42, -0.29, 0.29 * s)
       const knee = V(-0.97 + j * 0.92 + (j === 1 ? 0.16 : 0), -0.69, 0.69 * s)
       const flying = j === 0 ? V(-0.95, -0.84, 0.5 * s) : V(-0.57 + j * 1.095, -1.23 + 0.14 * j, 0.67 * s)
-      const ankle = V(-1.23 + 1.16 * j, -1.43 + 0.09 * j, 0.87 * s)
       const update = dynamicTube(
         group,
         21,
@@ -312,53 +308,33 @@ function legs(group, flowers) {
         8
       )
       const cap = ellipsoid(group, umber, knee, V(0.042, 0.051, 0.042))
-      parts.push({ root, knee, flying, ankle, update, cap })
+      parts.push({ root, knee, flying, side: s, update, cap })
     }
   }
-  let last = -1,
-    holds = []
   return (p, index) => {
     const m = p.moth
     const inv = m.q.clone().invert()
     const f = p.flowers[index]
-    if (last !== index && m.support > 0) {
-      last = index
-      const used = new Set([0])
-      holds = parts.map((leg) => {
-        const foot = onMoth(contact(f, index), leg.ankle)
-        let nearest = -1,
-          min = Infinity
-        flowers[index].tips.forEach((tip, j) => {
-          if (used.has(j)) return
-          const d = inFlower(f, tip).distanceToSquared(foot)
-          if (d < min) {
-            nearest = j
-            min = d
-          }
-        })
-        used.add(nearest)
-        return flowers[index].tips[nearest]
-      })
-    }
-    parts.forEach(({ root, knee, flying, ankle, update, cap }, i) => {
+    const holds = flowers[index].holds
+    parts.forEach(({ root, knee, flying, side, update, cap }, i) => {
       const paw = flying.clone()
       if (m.support > 0 && holds[i]) {
         const hold = inFlower(f, holds[i]).sub(m.pos).applyQuaternion(inv)
-        paw.lerp(hold, m.support)
+        paw.lerp(hold, smooth(0, 0.89, m.support))
       }
       const joint = knee.clone().lerp(paw, 0.225 * m.support)
       joint.z += Math.sign(knee.z) * 0.16 * m.support
       const tarsus = paw
         .clone()
         .lerp(joint, 0.24)
-        .add(V(-0.075, -0.08, 0.045 * Math.sign(ankle.z)))
+        .add(V(-0.075, -0.08, 0.045 * side))
       // Fold the joints in sequence as weight shifts. Keep the last
       // segment of each gripping foot planted on its own filament.
       const load = m.support * m.reach
       const step = load * smooth(0.52, 1, sin(p.t * 3.72 + i * 2.43))
       joint.y += step * 0.036
       joint.x -= step * 0.019
-      tarsus.z += Math.sign(ankle.z) * step * 0.022
+      tarsus.z += side * step * 0.022
       const toe = paw.clone().lerp(tarsus, 0.27)
       toe.y += 0.029 * step
       update([root, joint, tarsus, toe, paw])
@@ -372,7 +348,7 @@ export function createMoth(scene, maps, seed, flowers) {
   group.userData.subject = 'moth'
   scene.add(group)
   const breathe = velvet(group, random(seed + 49), maps.fur)
-  const reflect = eyes(group, maps.garden)
+  const reflect = eyes(group, maps.field)
   const sweep = feelers(group)
   const flap = wings(group, maps.wings)
   const grip = legs(group, flowers)

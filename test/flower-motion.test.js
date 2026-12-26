@@ -2,9 +2,11 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Scene, Texture } from 'three'
 import { FPS, Night, V, sample, tick } from '../src/simulation.js'
-import { ROWS, COLS } from '../src/petals.js'
+import { ROWS, COLS, sections, trace, fold, vertex, neckLift } from '../src/petals.js'
 import { createFlower } from '../src/flower.js'
 import { bladePose, leafPhase, receiver } from '../src/blade.js'
+import { dewPass } from '../src/droplets.js'
+import { courtyard } from '../src/courtyard.js'
 import { framing } from '../src/camera.js'
 
 test('the bud releases adjacent petals and the blades recover after a gust', () => {
@@ -107,4 +109,100 @@ test('moving the gust changes water contact times and landing point, and replay 
   n.seek(29 * FPS)
   n.act('light', 0.6)
   assert.deepEqual(n.seek(51 * FPS).water, calm)
+})
+
+test('a jammed margin stores curvature, springs past rest and settles as the neck dips', () => {
+  const night = new Night()
+  const canopy = night.world.blooms[0]
+  const blades = canopy.petals.map((p) => ({ p, lines: sections(p), load: 0, recoil: false }))
+  let tilt = neckLift(canopy, 0)
+  assert.ok(tilt > 0.06)
+  for (let i = 1; i <= 69 * FPS; i++) {
+    night.seek(i)
+    const next = neckLift(canopy, i / FPS)
+    assert.ok(next <= tilt)
+    tilt = next
+    for (const b of blades) {
+      if (!b.p.slipped) b.load = Math.max(b.load, b.p.held)
+      if (b.load > 0.025 && b.p.slipped && b.p.held < -0.002) b.recoil = true
+    }
+  }
+  assert.equal(tilt, 0)
+  assert.ok(blades.filter((b) => b.recoil).length >= 12)
+  assert.ok(blades.every((b) => Math.abs(b.p.held) < 1e-4))
+  const b = blades.find((b) => b.recoil && Math.abs(b.p.lead) > 2 && b.p.j === 2)
+  const l = b.lines[Math.floor(ROWS * 0.64)]
+  const edge = (x) => fold(b.p, l, x)
+  const left = edge(-1),
+    right = edge(1)
+  assert.ok(Math.abs(left.across + right.across) > 0.02)
+  trace(b.p, (b.p.start + b.p.end) / 2, 0, b.lines, (_, line, row) => {
+    if (line !== l) return
+    const delta = vertex(row, left.across, left.height, V()).sub(vertex(row, right.across, right.height, V()))
+    const tangent = V(row.sd * row.ca, row.sd * row.sa, row.cd)
+    assert.ok(Math.abs(delta.dot(tangent)) > 0.12)
+  })
+})
+
+test('opening carries each anther and its dust with the growing filament and replays exactly', () => {
+  const night = new Night(),
+    tex = new Texture()
+  const flower = createFlower(new Scene(), { silk: tex, pollen: tex }, false, night.seed, {
+    reserve() {},
+    put() {},
+  })
+  const [anthers, dust] = flower.core.children
+  function read(t) {
+    const p = sample(night.seek(t * FPS))
+    flower.update(p.flowers[0], p.env)
+    const tip = flower.tips[61].clone()
+    const body = V().fromArray(anthers.instanceMatrix.array, 61 * 16 + 12)
+    const grain = V().fromArray(dust.instanceMatrix.array, 60 * 17 * 16 + 12)
+    assert.ok(tip.distanceTo(body) < 1e-6)
+    return { tip, offset: grain.sub(tip), donor: flower.tips[0].clone() }
+  }
+  const bud = read(21),
+    mid = read(40),
+    open = read(69)
+  assert.ok(bud.tip.distanceTo(mid.tip) > 0.12 && mid.tip.distanceTo(open.tip) > 0.12)
+  assert.ok(bud.offset.distanceTo(open.offset) < 1e-6)
+  assert.deepEqual(bud.donor, open.donor)
+  assert.deepEqual(read(40), mid)
+})
+
+test('the neck joins just the travelling drops and the meniscus follows the surface through impact', () => {
+  const n = new Night()
+  const water = dewPass(courtyard(new Texture()))
+  const ids = [water.reserve(), water.reserve()]
+  const { mobile, bridge, second, creep, creepLevel } = water.drops.material.uniforms
+  const draw = (t) => {
+    const w = n.seek(Math.round(t * FPS)).water
+    w.drops.forEach((d, i) => water.put(ids[i], d.pos, d.r, d.normal, d.stretch, d.place === 'air', i, w))
+    return w
+  }
+  draw(39)
+  assert.deepEqual(mobile.value.toArray(), ids)
+  assert.equal(bridge.value, 0)
+  assert.ok(creep.value.w > 0)
+  const w = draw(40.15)
+  const [large, small] = w.drops
+  assert.ok(bridge.value > 0 && bridge.value < 1)
+  const dx = V()
+    .fromArray(second.value.toArray())
+    .multiplyScalar(large.r * Math.cbrt(0.83 / large.stretch))
+  assert.ok(dx.add(large.pos).distanceTo(small.pos) < 1e-6)
+  assert.ok(draw(40.24).bridge.neck === 1)
+  draw(40.6)
+  assert.equal(bridge.value, 0)
+  const airborne = draw(44.4).drops[0]
+  assert.equal(airborne.place, 'air')
+  assert.equal(creep.value.lengthSq(), 0)
+  const impact = draw(44.7).drops[0]
+  assert.equal(impact.place, 'leaf')
+  assert.ok(creep.value.w > 0.7 && creepLevel.value < 0.43)
+  draw(49)
+  assert.ok(Math.abs(creep.value.w) < 0.00001)
+  assert.ok(Math.abs(creepLevel.value - 0.43) < 0.0001)
+  draw(40.15)
+  assert.ok(bridge.value > 0 && bridge.value < 1)
 })

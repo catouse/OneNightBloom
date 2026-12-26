@@ -24,6 +24,8 @@ export function dewPair(canopy) {
     pos: V(),
     normal: V(0, 1, 0),
     velocity: V(),
+    flow: V(),
+    spread: 0,
     stretch: 0.83,
   }))
   return { lines, drops, bend: 0, speed: 0, bridge: null, merged: null, released: null, impact: null }
@@ -94,13 +96,22 @@ export function advanceWater(w, p) {
       }
       if (w.step) d.velocity.subVectors(d.pos, before).multiplyScalar(FPS)
       d.stretch = 0.83 - d.speed * 0.058
+      // The contact line trails the crown, then contracts near the tip.
+      const edge = smooth(0.9, 1, d.v)
+      d.flow.lerp(tangent.multiplyScalar(0.093 * d.speed + 0.17 * edge), 0.16)
+      d.spread = 0.33 * smooth(0.01, 0.86, d.speed) - edge * 0.57
+      d.stretch += 0.217 * edge
     }
-    if (small.place === 'petal' && !water.bridge && large.pos.distanceTo(small.pos) <= large.r + small.r)
-      water.bridge = { step: w.step, volume: small.r ** 3 }
+    // A rolling crown reaches the stationary bead before two ideal
+    // spheres of equal volume would touch.
+    const span = large.r * (1 + 0.73 * large.flow.length()) * Math.cbrt(0.83 / large.stretch)
+    if (small.place === 'petal' && !water.bridge && large.pos.distanceTo(small.pos) <= span + small.r)
+      water.bridge = { step: w.step, volume: small.r ** 3, neck: 0 }
     if (water.bridge) {
       // A neck forms on first contact, then drains the smaller drop into the
       // larger one. Conserve both volume and tangential momentum at each step.
       const fraction = smooth(0, 0.26, (w.step - water.bridge.step) / FPS)
+      water.bridge.neck = smooth(0, 0.117, (w.step - water.bridge.step + 1) / FPS)
       const remaining = (1 - fraction) * water.bridge.volume
       const absorbed = small.r ** 3 - remaining
       const volume = large.r ** 3 + absorbed
@@ -123,6 +134,8 @@ export function advanceWater(w, p) {
     }
     if (large.v >= 1) {
       large.place = 'air'
+      large.spread = 0
+      large.flow.set(0, 0, 0)
       water.released = w.step
     }
     return
@@ -145,6 +158,7 @@ export function advanceWater(w, p) {
       large.place = 'leaf'
       large.anchor = anchor
       water.impact = w.step
+      large.flow.copy(large.velocity).projectOnPlane(anchor.normal.clone().applyQuaternion(q)).setLength(0.19)
       water.speed += large.velocity.y * large.r ** 3 * 1.8
     } else if (large.pos.y < -25) {
       large.place = 'ground'
@@ -153,6 +167,8 @@ export function advanceWater(w, p) {
   if (large.place === 'leaf') {
     followLeaf(large, q)
     const dt = (w.step - water.impact) / FPS
+    large.flow.multiplyScalar(0.92)
+    large.spread = Math.exp(-3.7 * dt) * (0.86 + 0.14 * Math.cos(19 * dt))
     large.stretch = 0.83 - 0.28 * Math.exp(-4 * dt) * Math.cos(19 * dt)
   }
 }

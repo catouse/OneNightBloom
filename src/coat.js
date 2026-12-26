@@ -1,51 +1,114 @@
 import * as T from 'three'
-import { ANTHER, ANTHER_OFFSET, STIGMA, STIGMA_OFFSET, V, inFlower, smooth } from './anatomy.js'
+import { ANTHER, ANTHER_OFFSET, STIGMA, STIGMA_OFFSET, V, FPS, inFlower, smooth } from './anatomy.js'
 import { mesh } from './geometry.js'
+import { resistance } from './pollen.js'
 
 const organs = [ANTHER.clone().sub(ANTHER_OFFSET), STIGMA.clone().sub(STIGMA_OFFSET)]
-const lengths = [0, 0, 0.37, 0.37, 0.72, 0.72, 1]
+const lengths = [0, 0.34, 0.68, 0.87, 1]
+export const shaftVertices = (lengths.length - 1) * 4 + 1
 const weights = lengths.map((t) => t ** 1.43)
+
+// Bind to real guard hairs on opposite sides of the pickup spot. Sorting
+// by contact time makes the same follicles carry a grain after a seek.
+function follicles(hairs) {
+  const bound = Array(hairs.length).fill(null)
+  const scores = new Float32Array(4),
+    best = new Int32Array(4)
+  const delta = V()
+  return (grains, approaching) => {
+    bound.fill(null)
+    const taken = grains.filter((g) => g.socket).sort((a, b) => a.picked - b.picked)
+    taken.push(...approaching)
+    for (const grain of taken) {
+      scores.fill(Infinity)
+      best.fill(-1)
+      for (let i = 0; i < hairs.length; i++) {
+        if (bound[i]) continue
+        const h = hairs[i]
+        delta.subVectors(h.tip, grain.socket)
+        const d = delta.lengthSq()
+        if (d > 0.017) continue
+        const quadrant = (delta.x > 0 ? 1 : 0) + (delta.z > 0 ? 2 : 0)
+        const reach = h.root.distanceToSquared(grain.socket)
+        const slack = h.root.distanceToSquared(h.tip)
+        const score = d + 1.9 * Math.max(0, reach - slack)
+        if (score >= scores[quadrant]) continue
+        scores[quadrant] = score
+        best[quadrant] = i
+      }
+      for (const i of best) if (i >= 0) bound[i] = grain
+    }
+    return bound
+  }
+}
 
 // Only the ventral patch needs flexible shafts. The root never moves on the
 // thorax, and pressure bends the distal part more than the anchored base.
 export function coat(parent, hairs, material) {
   const geometry = new T.BufferGeometry()
-  const rest = new Float32Array(hairs.length * 21)
+  const rest = new Float32Array(hairs.length * shaftVertices * 3)
   const normals = new Float32Array(rest.length)
   const colors = new Float32Array(rest.length)
   const indices = []
-  const point = V()
+  const point = V(),
+    tangent = V(),
+    wide = V(),
+    narrow = V()
   hairs.forEach(({ root, n, tip, width, col }, i) => {
-    const k = i * 7
-    for (let j = k; j < k + 4; j += 2) indices.push(j, j + 1, j + 2, j + 1, j + 3, j + 2)
-    indices.push(k + 4, k + 5, k + 6)
+    // Elliptic shafts taper through four sections into a single free tip.
+    // A strand stays visible even when the viewer sees its narrow edge.
+    tangent.subVectors(tip, root).normalize()
+    wide.copy(width).projectOnPlane(tangent).normalize()
+    narrow.crossVectors(tangent, wide)
+    const base = i * shaftVertices
     lengths.forEach((t, j) => {
-      const offset = (k + j) * 3
-      const side = (j % 2 ? -1 : 1) * (1 - t ** 1.7)
-      point
-        .copy(root)
+      const k = base + 4 * j
+      const end = t === 1
+      const center = root
+        .clone()
         .lerp(tip, t)
-        .addScaledVector(width, side)
-        .addScaledVector(n, 0.009 * Math.sin(t * Math.PI))
-      point.toArray(rest, offset)
-      n.toArray(normals, offset)
-      const tint = 0.71 + 0.63 * t
-      colors[offset] = tint * col.r
-      colors[offset + 1] = tint * col.g
-      colors[offset + 2] = tint * col.b
+        .addScaledVector(n, 0.006 * Math.sin(t * Math.PI))
+      const radius = width.length() * 0.84 * (1 - t ** 2)
+      for (let side = 0; side < (end ? 1 : 4); side++) {
+        const axis = end ? tangent : side % 2 ? narrow : wide
+        const sign = side < 2 ? 1 : -1
+        const offset = (k + side) * 3
+        point
+          .copy(center)
+          .addScaledVector(axis, sign * radius * (side % 2 ? 0.62 : 1))
+          .toArray(rest, offset)
+        point.copy(axis).multiplyScalar(sign).addScaledVector(n, 0.28).normalize().toArray(normals, offset)
+        const tint = 0.58 + 0.53 * t
+        colors[offset] = tint * col.r
+        colors[offset + 1] = tint * col.g
+        colors[offset + 2] = tint * col.b
+        if (end) continue
+        const next = k + ((side + 1) % 4)
+        if (j === lengths.length - 2) indices.push(k + side, next, k + 4)
+        else indices.push(k + side, next, k + side + 4, next, next + 4, k + side + 4)
+      }
     })
   })
   const position = new T.BufferAttribute(rest.slice(), 3).setUsage(T.DynamicDrawUsage)
   geometry.setIndex(indices)
   geometry.setAttribute('position', position)
   geometry.setAttribute('normal', new T.BufferAttribute(normals, 3))
-  geometry.setAttribute('color', new T.BufferAttribute(colors, 3))
+  const tint = new T.BufferAttribute(colors.slice(), 3).setUsage(T.DynamicDrawUsage)
+  geometry.setAttribute('color', tint)
   geometry.computeBoundingSphere()
   geometry.boundingSphere.radius += 0.16
-  mesh(parent, geometry, material, false)
+  const shaft = material.clone()
+  shaft.side = T.FrontSide
+  shaft.roughness = 0.72
+  shaft.emissive.set(0x27190c)
+  mesh(parent, geometry, shaft, false)
   const delta = V(),
     bent = V(),
-    local = V()
+    local = V(),
+    splay = V(),
+    grip = V()
+  const bind = follicles(hairs)
+  const stained = new Uint8Array(hairs.length)
   const rotation = new T.Quaternion()
   let deformed = false
   return (p, w) => {
@@ -55,16 +118,23 @@ export function coat(parent, hairs, material) {
     const inv = rotation.copy(m.q).invert()
     const organ = inFlower(f, organs[i]).sub(m.pos).applyQuaternion(inv)
     const touching = organ.y > -1.09 && m.support > 0.03
-    const attached = []
+    const attached = [],
+      approaching = []
     for (const g of w.pollen) {
       if (g.place === 'coat') attached.push(g)
       else if (touching && g.place === (i ? 'stigma' : 'anther')) {
         const local = inFlower(f, g.local).sub(m.pos).applyQuaternion(inv)
         attached.push({ local, radius: g.radius })
+        if (!i && w.state === 'sip' && g.dose) {
+          const load = smooth(0.62, 1, g.dose / resistance(g, false))
+          if (load) approaching.push({ local, socket: local, radius: g.radius, load })
+        }
       }
     }
-    if (!touching && !attached.length && !deformed) return
-    deformed = touching || attached.length > 0
+    const loaded = w.pollen.some((g) => g.socket)
+    if (!touching && !attached.length && !deformed && !loaded) return
+    deformed = touching || attached.length > 0 || loaded
+    const bindings = bind(w.pollen, approaching)
     const align = f.q.clone().invert().multiply(m.q)
     const scale = f.scale * f.core
     if (!i) align.premultiply(antherBasis)
@@ -83,6 +153,7 @@ export function coat(parent, hairs, material) {
       // A captured grain parts the soft hairs even after leaving the flower.
       // The same geometry relaxes as the grain rolls away or changes host.
       let compression = 0
+      splay.set(0, 0, 0)
       for (const g of attached) {
         delta.subVectors(bent, g.local)
         const r = g.radius,
@@ -97,12 +168,48 @@ export function coat(parent, hairs, material) {
         const force =
           smooth(reach * reach, 2.15 * r * r, lateral) * smooth(reach * reach, 0.47 * reach * reach, d2)
         compression = Math.max(compression, (height + cap) * force)
+        if (lateral > 1e-8)
+          splay.addScaledVector(delta.addScaledVector(n, -height), (0.46 * r * force) / Math.sqrt(lateral))
       }
-      bent.addScaledVector(n, -compression)
+      bent.addScaledVector(n, -compression).add(splay.clampLength(0, 0.025))
+      const grain = bindings[h]
+      let load = 0
+      if (grain) {
+        const place = grain.shed ?? grain.local
+        const free = grain.deposited ?? grain.released
+        load = grain.load ?? (grain.shed ? 1 - smooth(0, 0.33, p.t - free / FPS) : 1)
+        if (load > 0) {
+          // Touch the inward hemisphere. The tip slides aside while the
+          // base remains rooted and the supporting shaft bows around it.
+          grip
+            .subVectors(tip, place)
+            .projectOnPlane(n)
+            .setLength(0.8 * grain.radius)
+          grip.addScaledVector(n, -0.6 * grain.radius).add(place)
+          bent.lerp(grip, load)
+        }
+      }
+      // A fine ochre trace on a brushed scale belongs to that scale. It is
+      // never a second grain and disappears on a rewind before contact.
+      const stain = Number(!!grain?.shed)
+      if (stained[h] !== stain) {
+        stained[h] = stain
+        for (let j = 8; j < shaftVertices; j++) {
+          const k = shaftVertices * h + j,
+            amount = stain * (j === shaftVertices - 1 ? 0.79 : j >= 12 ? 0.59 : 0.18)
+          tint.setXYZ(
+            k,
+            colors[3 * k] + amount * 0.8,
+            colors[3 * k + 1] * (1 - 0.42 * amount),
+            colors[3 * k + 2] * (1 - 0.84 * amount)
+          )
+        }
+        tint.needsUpdate = true
+      }
       delta.subVectors(bent, tip)
-      for (let j = 2; j < 7; j++) {
-        const k = (7 * h + j) * 3,
-          amount = weights[j]
+      for (let j = 4; j < shaftVertices; j++) {
+        const k = (shaftVertices * h + j) * 3,
+          amount = weights[j >> 2]
         position.array[k] = rest[k] + delta.x * amount
         position.array[k + 1] = rest[k + 1] + delta.y * amount
         position.array[k + 2] = rest[k + 2] + delta.z * amount

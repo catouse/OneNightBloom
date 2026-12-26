@@ -19,7 +19,7 @@ export function layout(rng) {
     const [n, L, W, a0, fan, curl, start, end] = layers[j]
     const offset = rng() * TAU
     for (let i = 0; i < n; i++) {
-      const a = offset + ((i + 0.24 * (rng() - 0.5)) * TAU) / n
+      const a = offset + ((i + 0.39 * (rng() - 0.5)) * TAU) / n
       const phase = rng() * TAU
       const len = L * (0.9 + 0.18 * rng())
       const width = W * (0.89 + 0.22 * rng())
@@ -29,6 +29,9 @@ export function layout(rng) {
       const twist = 0.76 * (rng() - 0.5)
       const lag = (rng() - 0.5) * 6
       const tint = j === 0 ? rng() * 0.7 : 0
+      // The small variations belong to this blade, independently of the
+      // sequence used by stamens and pinned water.
+      const shape = random(phase * 1e8)
       petals.push({
         a,
         j,
@@ -40,6 +43,13 @@ export function layout(rng) {
         spread,
         recurved,
         tint,
+        bias: (shape() - 0.5) * 0.36,
+        taper: (shape() - 0.5) * (j ? 0.64 : 0.38),
+        curl: 0.11 + shape() * 0.25,
+        hook: (shape() - 0.5) * 0.24,
+        flank: shape() > 0.5 ? 1 : -1,
+        notch: shape() > 0.64 ? 0.48 + 0.42 * shape() : -1,
+        lead: (shape() - 0.5) * 7.4,
         start: start + lag,
         end: end + lag,
       })
@@ -59,12 +69,32 @@ export function waterPetal(petals) {
 export function sections(p, rows = ROWS) {
   return Array.from({ length: rows + 1 }, (_, i) => {
     const v = i / rows
-    const s = Math.max(0.001, sin(PI * v))
-    const half = s ** (p.j ? 0.66 + v * 0.16 : 0.72) * (0.81 + 0.36 * v) * p.width
+    const s = Math.max(0.00004, sin(PI * v))
+    const distal = smooth(0.34, 0.96, v)
+    const half =
+      s ** ((p.j ? 0.66 + v * 0.16 : 0.72) + p.taper * distal) *
+      (0.81 + 0.36 * v + 0.12 * sin(6.4 * v + p.phase)) *
+      p.width
+    const curl = p.curl * smooth(0.36, 0.71, v) * (0.5 + 0.5 * cos(15 * v - p.phase))
     const openAngle =
-      p.inclination + p.spread * (1 - (1 - v) ** 2) + p.recurved * v ** 5 + 0.052 * sin(v * 10 + p.phase)
+      p.inclination +
+      p.spread * (1 - (1 - v) ** 2) +
+      p.recurved * v ** 5 +
+      0.094 * sin(v * 10 + p.phase) +
+      p.hook * 3.7 * smooth(0.82, 1, v)
     const budAngle = (0.74 - 0.085 * p.j) * cos(PI * v) - 0.098 - (3 - p.j) * 0.019
-    return { v, s, openAngle, budAngle, half, sweep: 0.105 * sin(p.phase + v * 3.7) * v }
+    return {
+      v,
+      s,
+      openAngle,
+      budAngle,
+      half,
+      curl,
+      sweep: 0.13 * sin(p.phase + v * 3.7) * v,
+      hook: p.hook * smooth(0.62, 1, v),
+      shoulder: smooth(0.18, 0.62, v) * (1 - 0.62 * smooth(0.72, 1, v)),
+      nick: 0.125 * smooth(0.042, 0, Math.abs(p.notch - v)),
+    }
   })
 }
 
@@ -74,10 +104,20 @@ export function fold(p, line, x) {
   const edge = Math.abs(x)
   const wave = 0.047 * sin(19 * v + 4 * x + phase) + 0.025 * sin(33 * v + x * 6 + phase)
   const ripple = 0.017 * sin(x * 18 + 4 * v + phase) + 0.026 * sin(x * 10 + phase + v)
-  const across = half * x * (1 + wave * edge * v)
+  const rolled = line.curl * Math.max(0, x * p.flank) ** 3
+  const nick = line.nick * Math.max(0, -x * p.flank) ** 6
+  const bias = p.bias * (0.72 + 0.46 * sin(7 * v + phase)) * x
+  const across = half * x * (1 + bias + wave * edge * v - rolled * 0.43 - nick)
   const pleat = 0.013 * sin(x * 28 + v * 2.9 + phase) * edge
   const height =
-    half * (0.175 * x * x + twist * v * x + ripple + pleat + wave * edge ** 3) + 0.014 * sin(x * PI * 8)
+    half *
+    (0.175 * x * x +
+      twist * v * x +
+      ripple +
+      pleat +
+      (wave + 0.026 * sin(61 * v + 5 * x - phase)) * edge ** 3 +
+      rolled * (p.bias > 0 ? 1 : -1) +
+      0.031 * sin(6 * x + phase - v * 3))
   return { across, height }
 }
 
@@ -86,6 +126,8 @@ export function fold(p, line, x) {
 export function trace(p, age, flex, lines, visit, last = lines.length - 1) {
   const swelling = smooth(-3, 27, age)
   const open = smooth(p.start, p.end, age)
+  const strain = smooth(p.start - p.lead, p.end - p.lead, age) - smooth(p.start + p.lead, p.end + p.lead, age)
+  const held = p.held || 0
   const size = ((0.72 + 0.128 * swelling + 0.152 * open) * p.len) / (lines.length - 1)
   let r = 1.17 - 0.177 * p.j,
     z = -0.88 + p.j * 0.27
@@ -94,17 +136,22 @@ export function trace(p, age, flex, lines, visit, last = lines.length - 1) {
     const l = lines[i],
       v = l.v
     const loosen = smooth(p.start - 4 + 7 * v, p.end - 3.5 + 5 * v, age)
-    const bend = mix(l.budAngle * (0.75 + 0.25 * swelling), l.openAngle, loosen) + flex * v * (0.62 + 0.38 * v)
+    const bend =
+      mix(l.budAngle * (0.75 + 0.25 * swelling), l.openAngle, loosen) +
+      flex * v * (0.62 + 0.38 * v) -
+      held * l.shoulder
     row.sd = sin(bend)
     row.cd = cos(bend)
     if (i) {
       r += size * row.sd
       z += size * row.cd
     }
-    const angle = p.a + l.sweep + (1 - open) * v * 0.21
+    const angle = p.a + l.sweep + loosen * l.hook + (1 - open) * v * 0.21 + strain * v * 0.29
     row.ca = cos(angle)
     row.sa = sin(angle)
     row.width = mix(Math.min(1.27, (0.15 + 0.44 * Math.max(0, r)) / (l.half + 0.04)), 1, open)
+    row.strain = strain * l.shoulder
+    row.hinge = p.flank * held * l.shoulder
     row.r = r + (1 - loosen) * v ** 5 * 0.27
     row.z = z - open * 0.3 * v * v
     visit(i, l, row)
@@ -112,10 +159,15 @@ export function trace(p, age, flex, lines, visit, last = lines.length - 1) {
 }
 
 export function vertex(row, across, height, out) {
-  const w = across * row.width
-  const cup = height * row.width + (1 - row.open) * w * w * 0.14
+  const w = across * row.width * (1 + 0.38 * row.strain * across)
+  const cup = height * row.width + (1 - row.open) * w * w * 0.14 + w * (1.34 * row.strain + 1.9 * row.hinge)
   const r = Math.max(0.025, row.r - row.cd * cup)
-  return out.set(r * row.ca - w * row.sa, r * row.sa + w * row.ca, row.z + row.sd * cup)
+  const slide = w * row.strain * 0.82
+  return out.set(
+    (r + row.sd * slide) * row.ca - w * row.sa,
+    (r + row.sd * slide) * row.sa + w * row.ca,
+    row.z + row.sd * cup + row.cd * slide
+  )
 }
 
 // For contact we only need an envelope at the shoulder of each petal.
@@ -123,6 +175,7 @@ export function vertex(row, across, height, out) {
 export function canopy(seed) {
   const petals = layout(random(seed))
   const pairs = []
+  let mass = 0
   for (const [i, p] of petals.entries()) {
     p.bud = (0.74 - 0.085 * p.j) * 0.61 - 0.098 - (3 - p.j) * 0.019
     p.open = p.inclination + 0.46 * p.spread
@@ -131,6 +184,18 @@ export function canopy(seed) {
     p.stiffness = 45 + 6.4 * p.j + 9 * cos(p.phase)
     p.flex = p.speed = p.pressure = p.force = 0
     p.angle = p.bud
+    p.weight = p.len * p.len * p.width
+    mass += p.weight
+    // The tucked margin can catch under its neighbour in the same whorl.
+    const count = layers[p.j][0]
+    const next = i + p.flank
+    p.neighbor = petals[next]?.j === p.j ? next : next - p.flank * count
+    const other = petals[p.neighbor]
+    p.chord = 2 * (1 - cos(p.a - other.a))
+    p.span = (0.94 * (p.width + other.width)) ** 2
+    p.held = p.velocity = 0
+    p.pinned = null
+    p.slipped = false
     for (let j = 0; j < i; j++) {
       const other = petals[j]
       if (other.j + 1 !== p.j) continue
@@ -139,7 +204,17 @@ export function canopy(seed) {
       pairs.push({ outer: j, inner: i, contact: false, coverage: smooth(0.77, 0.985, overlap) })
     }
   }
-  return { petals, pairs, settled: false, revision: 0 }
+  const feet = Array.from({ length: 6 }, () => ({ load: 0, speed: 0 }))
+  return { petals, pairs, feet, mass, settled: false, revision: 0 }
+}
+
+const extension = (petal, age) => smooth(petal.start - 2.1, petal.end - 2.2, age)
+
+export function neckLift({ petals, mass }, age) {
+  if (age >= 69) return 0
+  let moment = 0
+  for (const petal of petals) moment += petal.weight * extension(petal, age)
+  return 0.091 * (1 - moment / mass)
 }
 
 export function bendPetals(f, p, drops) {
@@ -153,7 +228,8 @@ export function bendPetals(f, p, drops) {
   // Wind projected on each blade. Its base remains fixed to the floral tube.
   const gust = V(2.7, 0, -5.7).normalize().applyQuaternion(f.q.clone().invert())
   for (const petal of petals) {
-    const opening = smooth(petal.start - 2.1, petal.end - 2.2, age)
+    const opening = extension(petal, age)
+    petal.arm = 1.17 - 0.177 * petal.j + petal.len * (0.126 + 0.36 * opening)
     petal.angle = mix(petal.bud * swelling, petal.open, opening) + petal.flex * 0.31
     const adjacency = smooth(0, 5, local.x * petal.ca + local.y * petal.sa)
     const wind = p.env.wind * (gust.x * petal.ca + gust.y * petal.sa - gust.z * 0.71)
@@ -189,6 +265,22 @@ export function bendPetals(f, p, drops) {
   }
   let still = age > 69 && !p.env.wind && !near
   for (const petal of petals) {
+    let strain = 0
+    if (!petal.slipped) {
+      const peer = petals[petal.neighbor]
+      const gap = ((petal.arm - peer.arm) ** 2 + petal.chord * petal.arm * peer.arm) / petal.span
+      if (gap > 0.76 && petal.pinned === null) petal.pinned = petal.angle
+      if (petal.pinned !== null) {
+        const stress = Math.max(0, petal.angle - petal.pinned)
+        if (gap >= 1 || stress >= 0.076 + petal.curl * 0.14 || age > petal.end) petal.slipped = true
+        else strain = stress
+      }
+    }
+    // Store curvature while jammed. On release only the pressure disappears
+    // immediately: the margin springs past rest and recovers over several steps.
+    petal.velocity += (1.55 * petal.stiffness * (strain - petal.held) - 8.4 * petal.velocity) / FPS
+    petal.held += petal.velocity / FPS
+    petal.pressure = Math.max(petal.pressure, Math.max(0, petal.held) * 6)
     petal.speed += (petal.force - 4.8 * petal.speed) / FPS
     petal.flex += petal.speed / FPS
     if (Math.abs(petal.speed) > 0.00002) still = false

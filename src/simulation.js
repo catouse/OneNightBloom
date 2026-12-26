@@ -21,7 +21,7 @@ import {
 } from './anatomy.js'
 import { breeze, disperse, smell } from './scent.js'
 import { dewPair, advanceWater } from './dew.js'
-import { canopy, bendPetals } from './petals.js'
+import { canopy, bendPetals, neckLift } from './petals.js'
 import { brush, carry, pollenPatch } from './pollen.js'
 export { pollenPoint } from './pollen.js'
 export * from './anatomy.js'
@@ -74,6 +74,8 @@ function plant(spec, t, env, nectar, canopy) {
   const age = t - spec.lag
   const sway = 0.018 * Math.sin(t * 0.82 - spec.lag) + env.wind * 0.15
   const flutter = 0.006 * Math.sin(1.58 * t + spec.lag) + env.gust * 0.04 * Math.sin(4.8 * t)
+  // As tissue extends, its longer lever bends the neck towards the ground.
+  const lift = neckLift(canopy, age) * spec.scale
   const f = {
     id: spec.id,
     canopy,
@@ -82,7 +84,7 @@ function plant(spec, t, env, nectar, canopy) {
     open: smooth(15, 65, age),
     core: 0.53 + 0.47 * smooth(26, 59, age),
     pos: spec.base.clone().add(V(sway * 4.45, flutter * 1.22, sway * 0.94)),
-    q: new Quaternion().setFromEuler(new Euler(-spec.tilt + flutter, spec.yaw + sway * 0.7, -sway, 'YXZ')),
+    q: new Quaternion().setFromEuler(new Euler(-spec.tilt - lift + flutter, spec.yaw + sway * 0.7, -sway, 'YXZ')),
   }
   f.anther = inFlower(f, ANTHER)
   f.stigma = inFlower(f, STIGMA)
@@ -186,6 +188,8 @@ export function sample(w, t = w.step / FPS) {
   // A disturbed take-off can change the next destination while feet still touch the old bloom.
   moth.bank = V(0, 1, 0).applyQuaternion(moth.q).z
   moth.supportTarget = w.state === 'probe' || w.state === 'sip' ? w.target : w.supportTarget
+  plants[1].pollen = w.pollen
+  if (moth.supportTarget === 1 && moth.support > 0.35) plants[1].visitor = moth
   const mouth = onMoth(moth, MOUTH)
   const retracting = ['leave', 'cross', 'withdraw'].includes(w.state)
   const tip = retracting ? w.startTip : plants[w.target].nectar
@@ -327,6 +331,22 @@ function steer(w, p) {
   w.heading.slerp(poseRotation(yaw, 0.03 + w.velocity.y * 0.068, bank), 0.056 * turn)
 }
 
+// Tarsi press only after planting. A spring per foot lets the previous
+// flower recover independently while the moth flies to the next.
+function bearWeight(blooms, { t, moth }) {
+  for (let j = 0; j < blooms.length; j++) {
+    const support = j === moth.supportTarget ? smooth(0.89, 1, moth.support) : 0
+    for (let i = 0; i < 6; i++) {
+      const foot = blooms[j].feet[i]
+      if (!support && !foot.load && !foot.speed) continue
+      const shift = 0.91 - 0.16 * Math.sin(t * 3.72 + i * 2.43)
+      foot.speed += ((support * shift - foot.load) * (56 + 4 * i) - 12 * foot.speed) / FPS
+      foot.load += foot.speed / FPS
+      if (!support && Math.abs(foot.load) + Math.abs(foot.speed) < 0.0001) foot.load = foot.speed = 0
+    }
+  }
+}
+
 export function tick(w) {
   if (w.step >= END * FPS) return
   w.step++
@@ -339,6 +359,7 @@ export function tick(w) {
   const toNectar = moth.tip.distanceTo(f.nectar)
   const toLanding = onMoth(moth, COAT).distanceTo(i ? f.stigma : f.anther)
   if (w.visited !== -1) carry(w, p)
+  bearWeight(w.blooms, p)
   bendPetals(p.flowers[0], p, w.water.drops)
   bendPetals(p.flowers[1], p)
   advanceWater(w, p)

@@ -1,0 +1,238 @@
+import * as T from 'three'
+import { instance } from './geometry.js'
+import { reflectedGarden, wetSurface } from './courtyard.js'
+
+const common = /* glsl */ `
+  uniform vec2 mobile;
+  uniform vec4 second, pole, creep;
+  uniform float bridge,creepLevel;
+  varying vec3 axis, offset, ray;
+  varying float radius, shape, flying, moving;
+`
+const vertexShader =
+  common +
+  /* glsl */ `
+  void main() {
+    radius=length(instanceMatrix[0].xyz);
+    float id=float(gl_InstanceID);
+    moving=id==mobile.x ? 1. : (id==mobile.y ? 2. : 0.);
+    if(radius<=0. || (moving==2. && bridge>0.)){
+      gl_Position=vec4(2.,2.,2.,1.);
+      return;
+    }
+    axis=normalize(normalMatrix*instanceMatrix[1].xyz);
+    shape=length(instanceMatrix[1].xyz)/radius;
+    flying=step(1.5,length(instanceMatrix[2].xyz)/radius);
+    float extent=1.52;
+    if(moving==1. && bridge>0.)extent=max(extent,length(second.xyz)+1.42*second.w);
+    offset=position*extent;
+    ray=(modelViewMatrix*instanceMatrix[3]).xyz+radius*offset;
+    gl_Position=projectionMatrix*vec4(ray,1.);
+  }
+`
+
+const fragmentShader =
+  common +
+  reflectedGarden +
+  /* glsl */ `
+  uniform sampler2D previous;
+  uniform mat4 projectionMatrix;
+  vec3 flow, otherCenter, otherAxis;
+  float foot;
+
+  // In units of the principal radius, with the normal pointing out of
+  // the plant. The thin skirt turns outwards at the three-phase boundary.
+  float cap(vec3 p,vec3 n,float height,vec3 slide,float spread,float level){
+    float h=dot(n,p);
+    float bottom=1.-smoothstep(.0,.47,h+level);
+    vec3 lateral=p-h*n;
+    lateral-=slide*(.64*h-.11-.57*bottom);
+    // Elongate along the vein and contract across it. The contact line
+    // trails further behind the drop than the free water surface.
+    float speed=length(slide);
+    vec3 along=slide/max(.0001,speed);
+    float stretch=1.+(.73+.29*bottom)*speed;
+    lateral=lateral*stretch+along*(dot(along,lateral)*(1./stretch-stretch));
+    float flank=1.+(.174+.129*spread)*bottom*bottom;
+    float crown=length(vec2(length(lateral)/flank,h/height))-1.;
+    return max(crown*min(1.,height),-h-level-.045);
+  }
+  float surfaceDistance(vec3 p){
+    float a=cap(p,axis,shape,flow,moving<1.5?creep.w:0.,foot);
+    if(bridge<=0.)return a;
+    vec3 q=(p-otherCenter)/second.w;
+    float b=cap(q,otherAxis,pole.w,vec3(0.),0.,.49)*second.w;
+    // A shared, differentiable neck replaces both facing water/air interfaces.
+    float width=.0001+min(.59,1.17*second.w)*bridge;
+    float overlap=max(0.,width-abs(a-b));
+    return min(a,b)-.25*overlap*overlap/width;
+  }
+  vec3 waterNormal(vec3 p){
+    vec2 e=vec2(.0021,0.);
+    return normalize(vec3(
+      surfaceDistance(p+e.xyy)-surfaceDistance(p-e.xyy),
+      surfaceDistance(p+e.yxy)-surfaceDistance(p-e.yxy),
+      surfaceDistance(p+e.yyx)-surfaceDistance(p-e.yyx)));
+  }
+
+  void main(){
+    vec3 D=normalize(ray);
+    float small=smoothstep(.04,.31,length(fwidth(offset.xy)));
+    vec3 N,p;
+    float t;
+    foot=.49;
+    if(moving>.5 && flying<.5){
+      if(moving<1.5){
+        foot=creepLevel;
+        flow=mat3(viewMatrix)*creep.xyz;
+        flow-=axis*dot(axis,flow);
+      }else flow=vec3(0.);
+      otherAxis=mat3(viewMatrix)*pole.xyz;
+      otherCenter=mat3(viewMatrix)*second.xyz;
+      float bound=bridge>0. ? max(1.37,length(otherCenter)+1.27*second.w) : 1.37;
+      float center=-dot(D,offset);
+      float depth=bound*bound-dot(offset,offset)+center*center;
+      if(depth<0.)discard;
+      t=center-sqrt(depth);
+      float miss=1.;
+      for(int i=0;i<32;i++){
+        miss=surfaceDistance(offset+D*t);
+        if(miss<.00064 || t>center+bound)break;
+        t+=.82*miss;
+      }
+      if(miss>.0035)discard;
+      p=offset+D*t;
+      N=waterNormal(p);
+    } else {
+      // Pinned microdroplets and flying beads keep the inexpensive closed form.
+      float s=1./(shape*shape)-1.;
+      float u=dot(D,axis),v=dot(offset,axis);
+      float a=1.+s*u*u,b=dot(offset,D)+s*u*v,c=dot(offset,offset)+s*v*v-1.;
+      float det=b*b-a*c;
+      if(det<0.)discard;
+      t=(-b-sqrt(det))/a;
+      p=offset+D*t;
+      N=normalize(p+axis*s*dot(p,axis));
+    }
+    vec3 surface=ray+D*(t*radius);
+    vec4 clip=projectionMatrix*vec4(surface,1.);
+    gl_FragDepth=.5+.5*clip.z/clip.w;
+    float nd=clamp(dot(-D,N),0.,1.);
+    float h=dot(p,axis)+foot;
+    float contact=(1.-smoothstep(.0,.32,h))*(1.-flying);
+    vec3 inside=refract(D,N,1./1.333);
+    float depth=clamp(h/max(.18,-dot(inside,axis)),0.,2.25);
+    vec3 through=surface+inside*depth*radius;
+    if(flying>.5){
+      vec3 farSide=p-2.*dot(p,inside)*inside;
+      vec3 exitRay=refract(inside,-normalize(farSide),1.333);
+      through=surface+radius*(farSide-p+exitRay*4.);
+    }
+    vec4 hit=projectionMatrix*vec4(through,1.);
+    vec3 base=texture2D(previous,.5+.5*hit.xy/hit.w).rgb;
+    vec3 reflection=reflect(D,N)*mat3(viewMatrix);
+    float fresnel=.023+.86*pow(1.-nd,4.6);
+    vec3 reflected=gardenReflection(reflection,1.24+3.3*small);
+    reflected+=small*vec3(.105,.24,.32)*max(0.,reflection.y);
+    vec3 light=mat3(viewMatrix)*moonDir;
+    vec3 causticAxis=normalize(-light+1.47*axis);
+    float caustic=pow(max(0.,dot(N,causticAxis)),14.);
+    caustic*=.14+exp(-73.*(nd-.51)*(nd-.51));
+    vec3 water=base*vec3(.976,1.,1.01)*(.48+.61*nd)+reflected*(.025+.048*nd);
+    water*=1.-.14*contact-.14*pow(max(0.,1.-abs(nd-.32)*3.3),2.);
+    vec3 color=mix(water,reflected,fresnel)+glints(reflection,mix(179.,14.,small));
+    color+=(1.-flying)*caustic*(base*.39+moon*.17);
+    color+=contact*(.004+.044*base+glints(reflection,42.)*.097);
+    gl_FragColor=vec4(color,1.);
+  }
+`
+
+const widthOf = (r, stretch) => (stretch === 0.83 ? r : r * Math.cbrt(0.83 / stretch))
+
+export function dewPass(field) {
+  const mobile = new T.Vector2(-1, -1)
+  const second = new T.Vector4(),
+    pole = new T.Vector4(),
+    creep = new T.Vector4()
+  const uniforms = {
+    previous: { value: null },
+    ...field,
+    mobile: { value: mobile },
+    second: { value: second },
+    pole: { value: pole },
+    creep: { value: creep },
+    bridge: { value: 0 },
+    creepLevel: { value: 0.49 },
+  }
+  const material = new T.ShaderMaterial({ uniforms, vertexShader, fragmentShader })
+  const contacts = [new T.Vector4(0, 0, 0, 0), new T.Vector4(0, 0, 0, 0)]
+  const axes = [new T.Vector4(), new T.Vector4()]
+  const drops = new T.InstancedMesh(new T.PlaneGeometry(2, 2), material, 1000)
+  drops.frustumCulled = false
+  drops.count = 0
+  return {
+    drops,
+    field,
+    wet: (shader) => wetSurface(shader, field),
+    reserve: () => drops.count++,
+    // Shade the receiving surface itself so the footprint follows its relief
+    // and never introduces a second silhouette in the depth-of-field pass.
+    shade(shader) {
+      shader.uniforms.contactDrops = { value: contacts }
+      shader.uniforms.dropAxes = { value: axes }
+      shader.uniforms.waterLight = field.moonDir
+      shader.vertexShader =
+        'varying vec3 vWetPoint;\n' +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          '#include <begin_vertex>\n vWetPoint = (modelMatrix * vec4(position,1.)).xyz;'
+        )
+      shader.fragmentShader =
+        'uniform vec4 contactDrops[2],dropAxes[2]; uniform vec3 waterLight; varying vec3 vWetPoint;\n' +
+        shader.fragmentShader.replace(
+          '#include <opaque_fragment>',
+          /* glsl */ `
+        for(int j=0; j<2; ++j) {
+          vec4 bead = contactDrops[j];
+          if (bead.w<=0.) continue;
+          vec3 d = (vWetPoint-bead.xyz)/bead.w;
+          if(dot(d,d)>4.5)continue;
+          vec3 n=dropAxes[j].xyz;
+          float reach=dropAxes[j].w;
+          vec3 contact=d-n*dot(n,d);
+          vec3 shift=waterLight-n*dot(waterLight,n);
+          float r=length(contact);
+          float footprint=1.-smoothstep(.53,1.48,length(contact+shift*.32));
+          float line=1.-smoothstep(.0,.19,abs(r-reach));
+          float crescent=1.-smoothstep(.03,.26,abs(length(contact-shift*.32)-.82));
+          outgoingLight*=1.-vec3(.28,.24,.18)*footprint - .18*line;
+          outgoingLight+=vec3(.21,.23,.24)*crescent*max(0.,dot(n,waterLight));
+        }
+        #include <opaque_fragment>
+      `
+        )
+    },
+    put(id, pos, radius, normal, stretch = 0.83, flying = false, index, water) {
+      const width = widthOf(radius, stretch)
+      if (index !== undefined) {
+        const drop = water.drops[index]
+        mobile.setComponent(index, id)
+        contacts[index].set(pos.x, pos.y, pos.z, flying ? 0 : width)
+        axes[index].set(normal.x, normal.y, normal.z, 1.03 + drop.spread * 0.13)
+        if (index === 0) {
+          const b = water.drops[1]
+          uniforms.bridge.value = water.bridge?.neck ?? 0
+          uniforms.creepLevel.value = ((drop.place === 'leaf' ? 0.43 : 0.49) * radius) / width
+          creep.set(drop.flow.x, drop.flow.y, drop.flow.z, drop.spread)
+          if (water.bridge) {
+            second
+              .set(b.pos.x - pos.x, b.pos.y - pos.y, b.pos.z - pos.z, widthOf(b.r, b.stretch))
+              .divideScalar(width)
+            pole.set(b.normal.x, b.normal.y, b.normal.z, b.stretch)
+          }
+        }
+      }
+      instance(drops, id, pos, width, width * stretch, flying ? width * 2 : width, normal)
+    },
+  }
+}
