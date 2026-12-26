@@ -11,7 +11,6 @@ import {
   inFlower,
   onMoth,
   random,
-  clamp,
   smooth,
 } from './anatomy.js'
 import { bladePose, catchers, leafContact } from './blade.js'
@@ -120,7 +119,7 @@ function adhere(g, local, receiving, scale) {
     const d = local.clone().sub(lobe)
     normal.copy(d).divide(LOBE).divide(LOBE).normalize()
     const gap = d.dot(normal) * (1 - 1 / Math.max(0.001, d.clone().divide(LOBE).length()))
-    seat = clamp(0.83 * radius + 0.009 - gap, -0.016, 0.029)
+    seat = 0.83 * radius + 0.009 - gap
   } else normal.multiply(V(0.57, 1, 1.043)).normalize()
   const spin = (receiving ? -0.36 : 0.25) * (0.68 + g.tack * 0.53)
   const tangent = V(1, -0.04, -0.22).projectOnPlane(normal).normalize()
@@ -188,8 +187,10 @@ export function brush(w, p) {
 }
 
 function keepApart(grains, p) {
-  // Move the looser neighbour along its supporting surface. The separation
-  // is resolved in the simulation, so the next touch sees the displaced grain.
+  // Wet grains anchor in arrival order. Let the mobile ones roll around
+  // them without changing the permanent indices used by the camera.
+  if (grains.some((g) => g.deposited))
+    grains = grains.slice().sort((a, b) => (a.deposited ?? p.step) - (b.deposited ?? p.step))
   const near = grains.map((g) => pollenPoint(p, g))
   const delta = V()
   for (let j = 1; j < grains.length; j++) {
@@ -215,12 +216,19 @@ function keepApart(grains, p) {
           normal.sub(antherCenter).addScaledVector(along, -0.82 * normal.dot(along))
         } else normal.sub(lobe).divide(LOBE).divide(LOBE)
         normal.applyQuaternion(host.q).normalize()
-        const z = delta.dot(normal)
-        delta.projectOnPlane(normal)
+        // The elastic brush can give way into the coat at a wet contact.
+        const z = coat && other.place === 'stigma' ? 0 : delta.dot(normal)
+        delta.addScaledVector(normal, -z)
         const shift = sqrt(gap * gap - z * z) - delta.length()
-        delta.setLength(shift)
-        near[j].add(delta)
-        g.local.add(delta.applyQuaternion(host.q.clone().invert()).divideScalar(scale))
+        delta.setLength(shift).applyQuaternion(host.q.clone().invert()).divideScalar(scale)
+        if (g.place === 'stigma') {
+          // A tangent step lifts a grain off a curved lobe. Preserve its
+          // current layer of wet tissue as it rolls around its neighbours.
+          const layer = g.local.sub(lobe).divide(LOBE)
+          const extent = layer.length()
+          layer.add(delta.divide(LOBE)).setLength(extent).multiply(LOBE).add(lobe)
+        } else g.local.add(delta)
+        near[j].copy(pollenPoint(p, g))
         g.spin += shift / g.radius
       }
       if (!moved) break

@@ -393,3 +393,30 @@ test('grains roll into actual guard hairs, leave a stain and bend the receptive 
   assert.deepEqual(cells.instanceMatrix.array, wet)
   assert.deepEqual(film.instanceMatrix.array.subarray(0, film.count * 16), necks)
 })
+
+test('each settled grain touches a papilla or its liquid film after the moth leaves', () => {
+  const { at, flowers, night } = visit()
+  const f = at(115).flowers[1]
+  const surfaces = ['Stigma papillae', 'Stigma film'].map((name) => flowers[1].core.getObjectByName(name))
+  const matrix = new T.Matrix4()
+  const point = V()
+  function touches(mesh, center, radius) {
+    const position = mesh.geometry.attributes.position
+    for (let i = 0; i < mesh.count; i++) {
+      mesh.getMatrixAt(i, matrix)
+      if (point.setFromMatrixPosition(matrix).distanceTo(center) > radius + 0.04) continue
+      for (let j = 0; j < position.count; j++) {
+        point.fromBufferAttribute(position, j).applyMatrix4(matrix)
+        if (point.distanceToSquared(center) < radius * radius) return true
+      }
+    }
+    return false
+  }
+  const settled = night.world.pollen.filter((g) => g.place === 'stigma')
+  assert.ok(settled.length > 1)
+  const detached = settled.filter((g) => !surfaces.some((mesh) => touches(mesh, g.local, g.radius / f.scale)))
+  assert.deepEqual(
+    detached.map((g) => g.id),
+    []
+  )
+})
