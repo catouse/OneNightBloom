@@ -1,0 +1,369 @@
+import * as T from 'three'
+import { leafBeetle, lanternBeetle } from './insects.js'
+import { flowers, random, TAU, V } from './simulation.js'
+import { combine, ellipsoid, instance, instances, mesh, surface, tube, Z } from './geometry.js'
+
+const { cos, sin, PI } = Math
+const color = (v) => new T.Color(v)
+const material = (v, roughness = 0.5) => new T.MeshStandardMaterial({ color: v, roughness })
+
+function peduncle(scene, base, spec) {
+  const direction = V(0, 0, 1).applyEuler(new T.Euler(-spec.tilt, spec.yaw, 0, 'YXZ'))
+  const end = spec.base
+  const elbow = end.clone().addScaledVector(direction, -3.8 * spec.scale)
+  const bend = base
+    .clone()
+    .lerp(elbow, 0.58)
+    .add(V(spec.lag ? 0.91 : -0.91, -0.4, 1.1))
+  const path = new T.CatmullRomCurve3([base, bend, elbow, end])
+  const g = tube(path.points, (u) => spec.scale * (0.38 + 0.22 * u + 0.55 * u ** 6), 41, 32)
+  const { position, normal, uv } = g.attributes
+  const colors = [],
+    ridge = V()
+  for (let i = 0; i < position.count; i++) {
+    const x = uv.getX(i),
+      y = uv.getY(i)
+    const n = normal.getX(i),
+      m = normal.getY(i),
+      o = normal.getZ(i)
+    const amp = (0.58 + 0.42 * cos(y * TAU * 12 + 2 * x)) ** 3
+    ridge.set(n, m, o).multiplyScalar(0.045 * amp)
+    position.setXYZ(i, position.getX(i) + ridge.x, position.getY(i) + ridge.y, position.getZ(i) + ridge.z)
+    const c = color(0x587037)
+      .lerp(color(0x85352b), Math.sqrt(x))
+      .lerp(color(0xf9aa58), 0.35 * amp)
+    colors.push(c.r, c.g, c.b)
+  }
+  g.setAttribute('color', new T.Float32BufferAttribute(colors, 3))
+  const original = position.array.slice()
+  const stem = mesh(scene, g, new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.49 }))
+  stem.userData.subject = spec.id
+  const collar = new T.Group()
+  scene.add(collar)
+  collar.userData.subject = spec.id
+  ellipsoid(collar, material(0xb18641), V(0, 0, -1.04), V(1.23, 1.23, 1.12))
+  const scales = []
+  for (let i = 0; i < 12; i++) {
+    const a = i * 2.4
+    const z = -2.6 + 0.17 * i
+    scales.push(
+      surface(8, 4, (u, v) => {
+        const radius = 0.56 + 0.06 * i + v * 0.58 + v ** 3 * 0.59
+        const theta = a + (u - 0.5) * 0.84 * sin(v * PI)
+        return V(cos(theta) * radius, sin(theta) * radius, z + 1.8 * v)
+      })
+    )
+  }
+  combine(collar, scales, new T.MeshStandardMaterial({ color: 0x9a5533, side: T.DoubleSide }))
+  return (f) => {
+    collar.position.copy(f.pos)
+    collar.quaternion.copy(f.q)
+    collar.scale.setScalar(f.scale)
+    const d = f.pos.clone().sub(end)
+    for (let i = 0; i < position.count; i++) {
+      const s = uv.getX(i) ** 2
+      position.setXYZ(
+        i,
+        original[i * 3] + d.x * s,
+        original[i * 3 + 1] + d.y * s,
+        original[i * 3 + 2] + d.z * s
+      )
+    }
+    position.needsUpdate = true
+  }
+}
+
+function cladode(scene, from, mid, to, width, tilt, map) {
+  const path = new T.CatmullRomCurve3([from, mid, to])
+  const g = surface(52, 14, (u, v) => {
+    const center = path.getPoint(v),
+      tangent = path.getTangent(v)
+    const axis = V()
+      .crossVectors(tangent, Z)
+      .normalize()
+      .applyAxisAngle(tangent, tilt + 0.78 * sin(v * 4))
+    const n = V().crossVectors(axis, tangent).normalize()
+    const x = 2 * u - 1
+    const shape = 0.13 + 0.85 * Math.pow(sin(v * PI), 0.45)
+    const scallop = 1 - 0.105 * Math.pow(0.5 + 0.5 * cos(v * 58 + 2 * x), 2)
+    return center
+      .addScaledVector(axis, x * width * shape * scallop)
+      .addScaledVector(
+        n,
+        width * (0.055 * sin(x * PI * 2.5) - 0.23 * x * x + 0.14 * Math.exp(-Math.abs(x) * 23))
+      )
+  })
+  const uv = g.attributes.uv
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, 0.5 + (uv.getX(i) - 0.5) * 0.42, 0.24 + uv.getY(i) * 0.49)
+  const mat = new T.MeshStandardMaterial({
+    color: 0x99e4bb,
+    map,
+    bumpMap: map,
+    bumpScale: 0.06,
+    roughness: 0.41,
+    side: T.DoubleSide,
+  })
+  mesh(scene, g, mat)
+  mesh(
+    scene,
+    tube([from, mid, to], (u) => 0.15 * (1 - u) ** 0.44, 32, 6),
+    material(0x506136)
+  )
+}
+
+function leafBlade(scene, base, point, breadth, twist, sag, rng, dew, leafMaterial, count) {
+  const group = new T.Group()
+  scene.add(group)
+  const root = base.clone().add(V(Math.sign(base.x) * 2, base.y > 8 ? 9 : -8, -8))
+  const lower = base
+    .clone()
+    .lerp(root, 0.45)
+    .add(V(-1, 0.5, 1.4))
+  mesh(
+    scene,
+    tube(
+      [root, lower, base.clone().addScaledVector(point.clone().sub(base), 0.065)],
+      (u) => 0.18 - 0.083 * u,
+      13,
+      6
+    ),
+    material(0x203b1d)
+  )
+  const axis = point.clone().sub(base)
+  const side = V().crossVectors(axis, Z).normalize()
+  const length = axis.length()
+  const dir = axis.clone().normalize()
+  const phase = TAU * rng()
+  function at(u, v) {
+    const lateral = side.clone().applyAxisAngle(dir, twist + 0.44 * sin(v * 4.5 + phase))
+    const normal = V().crossVectors(lateral, dir)
+    const x = u * 2 - 1
+    const warp = 0.07 * sin(14 * v + phase + x * 1.5) + 0.035 * cos(31 * v + x)
+    const curl = (x * x * 0.55 - 0.09 * Math.abs(x)) * breadth * (0.65 + 0.4 * sin(v * 5 + phase))
+    return axis
+      .clone()
+      .multiplyScalar(v)
+      .addScaledVector(lateral, x * breadth * (1 + 0.065 * sin(TAU * v + phase)) + 0.03 * length * sin(v * PI))
+      .addScaledVector(normal, -curl + warp * x * x * breadth + Math.sin(PI * v) * sag)
+      .add(V(0, length * 0.12 * sin(v * PI), 0))
+  }
+  const g = surface(28, 16, at)
+  mesh(group, g, leafMaterial, true)
+  group.position.copy(base)
+  const drops = []
+  for (let i = 0; i < count; i++) {
+    const v = 0.13 + rng() * 0.74
+    const u = 0.5 + 0.53 * (rng() - 0.5) * sin(PI * v) ** 0.66
+    const center = at(u, v)
+    const n = at(u + 0.003, v)
+      .sub(center)
+      .cross(at(u, v + 0.003).sub(center))
+      .normalize()
+    const r = 0.024 + 0.183 * rng() ** 3
+    const local = center.addScaledVector(n, r * 0.43)
+    if (drops.some((drop) => drop.local.distanceTo(local) < 1.16 * (r + drop.r))) continue
+    drops.push({ id: dew.reserve(), local, n, r })
+  }
+  if (drops.length) {
+    group.userData.subject = 'dew'
+    group.userData.drops = drops
+  }
+  const direction = V()
+  const motion = (t, env) => {
+    group.rotation.z = 0.006 * sin(0.55 * t + phase) + env.wind * (0.054 + 0.034 * sin(phase + t * 2.2))
+    group.rotation.x = 0.005 * cos(0.42 * t + phase) + env.gust * 0.042 * sin(phase + t * 3.9)
+    for (const d of drops) {
+      dew.put(
+        d.id,
+        d.local.clone().applyQuaternion(group.quaternion).add(base),
+        d.r,
+        direction.copy(d.n).applyQuaternion(group.quaternion)
+      )
+    }
+  }
+  return { group, at, motion }
+}
+
+function woodAndMoss(scene, rng, map) {
+  const path = new T.CatmullRomCurve3([
+    V(-33, -10, -5),
+    V(-18.4, -10.35, -3.5),
+    V(-10, -14.2, -1.5),
+    V(2, -24.4, -6),
+    V(13, -23, -13),
+    V(24, -14, -18),
+    V(37, -13, -20),
+  ])
+  const radius = (u) => 2.33 + 0.67 * cos(u * 18) + 0.21 * sin(u * 41)
+  const bark = tube(path.points, radius, 120, 22)
+  const { position, normal } = bark.attributes
+  const c = []
+  for (let i = 0; i < position.count; i++) {
+    const point = V()
+      .fromBufferAttribute(position, i)
+      .addScaledVector(V().fromBufferAttribute(normal, i), rng() * 0.33)
+    position.setXYZ(i, point.x, point.y, point.z)
+    const tint = color(0x556762).lerp(color(0x9ca899), rng())
+    c.push(tint.r, tint.g, tint.b)
+  }
+  bark.setAttribute('color', new T.Float32BufferAttribute(c, 3))
+  map.wrapS = T.RepeatWrapping
+  map.repeat.x = 4
+  mesh(
+    scene,
+    bark,
+    new T.MeshStandardMaterial({ map, bumpMap: map, bumpScale: 0.115, vertexColors: true, roughness: 0.82 })
+  )
+  const clusters = 820
+  const mossMaterial = new T.MeshStandardMaterial({ roughness: 0.86 })
+  const moss = instances(scene, mossMaterial, clusters, new T.IcosahedronGeometry(1, 0), false)
+  const stems = instances(scene, mossMaterial, clusters * 6, new T.ConeGeometry(1, 1, 4), false)
+  const axis = V(),
+    tmp = V()
+  for (let i = 0; i < clusters; i++) {
+    const t = i < 600 ? 0.04 + 0.33 * rng() : 0.72 + rng() * 0.22
+    const a = 2.42 * rng() - 0.88
+    axis.set(0.12, cos(a), sin(a)).normalize()
+    const r = 0.09 + rng() * 0.24
+    const center = path.getPointAt(t).addScaledVector(axis, radius(t) + 0.09)
+    const col = color(0x0b2615).lerp(color(0x677632), rng() ** 2)
+    instance(moss, i, center, r, 0.74 * r, r, axis, col)
+    for (let j = 0; j < 6; j++) {
+      tmp
+        .set(rng() - 0.5, rng() * 0.72, rng() - 0.5)
+        .add(axis)
+        .normalize()
+      const p = center.clone().addScaledVector(tmp, r * 0.97)
+      instance(
+        stems,
+        i * 6 + j,
+        p,
+        0.042,
+        0.15 + rng() * 0.36,
+        0.038,
+        tmp,
+        col.clone().multiplyScalar(1 + rng())
+      )
+    }
+  }
+}
+
+function nightAir(scene, rng) {
+  const data = [],
+    phases = []
+  for (let i = 0; i < 170; i++) {
+    const near = i < 11
+    const x = (rng() - 0.5) * 62
+    data.push(x, -13 + rng() * 29, near ? -3 - rng() * 17 : -20 + rng() * 31)
+    phases.push(TAU * rng(), near ? 1 : 0.045 + 0.15 * rng())
+  }
+  const g = new T.BufferGeometry()
+  g.setAttribute('position', new T.Float32BufferAttribute(data, 3))
+  g.setAttribute('phase', new T.Float32BufferAttribute(phases, 2))
+  const u = { t: { value: 0 }, gust: { value: 0 }, height: { value: 720 }, dusk: { value: 0 } }
+  const points = new T.Points(
+    g,
+    new T.ShaderMaterial({
+      uniforms: u,
+      transparent: true,
+      depthWrite: false,
+      blending: T.AdditiveBlending,
+      vertexShader: /* glsl */ `
+      uniform float t, gust, height, dusk;
+      attribute vec2 phase;
+      varying float intensity;
+      void main(){
+        float a = phase.x, b = phase.y;
+        vec3 p = position;
+        p += vec3(sin(a+t*.54)+.54*cos(t*.86+a), sin(t*(.3+b*.32)+a)*1.45,cos(a+t*.42));
+        p.x += gust*(3.+b);
+        vec4 mv=modelViewMatrix*vec4(p,1.);
+        gl_Position=projectionMatrix*mv;
+        gl_PointSize=clamp(height*(.29+2.9*b)/(-mv.z),1.,94.);
+        intensity=mix(.4,1.6,b)*(.27+.73*pow(.5+.5*sin(a+t*1.3),2.))*(1.-.88*dusk);
+      }
+    `,
+      fragmentShader: /* glsl */ `
+      varying float intensity;
+      void main(){
+        float d=length(gl_PointCoord-.5)*2.;
+        float k = .19*exp(-d*5.) + 2.45*exp(-d*d*165.);
+        gl_FragColor=vec4(vec3(1.,.68,.16)*k*intensity,1.);
+      }
+    `,
+    })
+  )
+  scene.add(points)
+  return (p, h) => {
+    u.t.value = p.t
+    u.gust.value = p.env.wind
+    u.dusk.value = p.env.sunset
+    u.height.value = h
+  }
+}
+
+export function createGarden(scene, leaf, seed, dew, bark) {
+  const rng = random(seed + 237)
+  const foliage = new T.MeshStandardMaterial({
+    map: leaf,
+    bumpMap: leaf,
+    bumpScale: 0.072,
+    roughness: 0.39,
+    side: T.DoubleSide,
+    alphaTest: 0.46,
+    color: 0x75ecf9,
+  })
+  foliage.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      /* glsl */ `
+      float fres = pow(1. - abs(dot(normal,normalize(vViewPosition))), 3.);
+      outgoingLight.rgb = mat3(.55,.02,.02,.025,1.0,.325,.0,.05,1.)*outgoingLight;
+      outgoingLight += fres * vec3(.005,.026,.035);
+      #include <opaque_fragment>
+    `
+    )
+  }
+  const blades = [
+    // Base, tip, half width, roll, arch, dew count
+    [[-27, -13, 6], [-12.4, -5.0, 5], 5.65, 0.75, 1.08, 65],
+    [[-23, -15, 4], [-9.4, -12.9, 5], 4.42, 0.34, 1, 32],
+    [[-35, 4.9, -2], [-17.6, 2.4, -4], 3.22, 0.46, 0.25, 22],
+    [[-19, 15.4, -2], [-14, 6.23, -5], 2.36, -0.15, 0.34, 15],
+    [[-33, 17, -2], [-21, 2.38, 0], 3.79, 0.46, 0.37, 17],
+    [[-16, -14, -6], [-20.65, -0.8, -3.7], 3.9, -0.68, 0.21, 18],
+    [[-4, -16.5, -5], [9.3, -9.36, -2], 4.48, 0.6, 0.91, 17],
+    [[28, -14, 7], [8.2, -10.65, 6.3], 5.8, -0.88, 0.91, 76],
+    [[28, -16, 7], [10.4, -13.5, 8.4], 4.55, -0.51, 0.8, 43],
+    [[33, -10, -1], [21.45, 1.4, -3.5], 5.4, 0.16, 1.09, 23],
+    [[34, 2, -3], [23.15, 4.48, -4.3], 3.4, 0.66, 0.3, 13],
+    [[32, 13, -4], [19.86, 6.57, -8.1], 3.52, 0.98, 1.5, 12],
+    [[4, -19, -19], [-3, -4, -15], 6.5, -0.6, 1.4, 0],
+    [[31, -12.6, -23], [9.7, -7.65, -16], 5.4, -0.69, 0.64, 0],
+    [[32, -14, -21], [28, 5, -24], 7.1, 0.54, 0.9, 0],
+  ].map(([base, tip, breadth, roll, arch, n]) =>
+    leafBlade(scene, V(...base), V(...tip), breadth, roll, arch, rng, dew, foliage, n)
+  )
+  const beetle = leafBeetle(blades[0])
+  const lanterns = [0, 1].map((i) => lanternBeetle(scene, i))
+  woodAndMoss(scene, rng, bark)
+  const joints = [V(-15.1, -7, -3.8), V(25.2, -11, -17.8)]
+  cladode(scene, V(-13, -14, -3), V(-15.2, -10, -2.7), joints[0], 2, 0.1, leaf)
+  cladode(scene, joints[0], V(-13.4, -3.45, -3.65), V(-13.8, 4.8, -5.7), 1.52, 0.16, leaf)
+  cladode(scene, joints[0], V(-16.92, -7.46, -2.34), V(-20.7, -3, -0.5), 1.6, 0.87, leaf)
+  cladode(scene, V(19, -16, -15.3), V(21.3, -12.1, -16.6), joints[1], 1.9, -0.34, leaf)
+  cladode(scene, joints[1], V(26, -6, -16), V(22, 2.8, -20), 2.23, -0.89, leaf)
+  const stems = flowers.map((spec, i) => peduncle(scene, joints[i], spec))
+  const fireflies = nightAir(scene, rng)
+  return {
+    beetle: beetle.bug,
+    dew: { leaf: blades[0].group, drop: blades[0].group.userData.drops.reduce((a, b) => (a.r > b.r ? a : b)) },
+    update(p, h) {
+      for (const blade of blades) blade.motion(p.t, p.env)
+      for (let i = 0; i < stems.length; i++) stems[i](p.flowers[i])
+      beetle.update(p)
+      for (const move of lanterns) move(p)
+      fireflies(p, h)
+    },
+  }
+}
