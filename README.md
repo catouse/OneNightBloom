@@ -1,11 +1,19 @@
 # 一夜花开
 
-用 Three.js 和 WebGL 2 观察热带庭院里的昙花与天蛾。所有纹理随项目提供。使用 Node.js 20.19+ 或 22.12 及以上版本，运行以下命令，再打开终端显示的本地地址。
+[从傍晚开始](https://one-night-bloom.pages.dev/) · [盛放全景](https://one-night-bloom.pages.dev/?t=50&pause) · [跟随一粒花粉](https://one-night-bloom.pages.dev/?view=pollen&seed=528)
+
+用 Three.js 和 WebGL 2 观察热带庭院里的昙花与天蛾。所有纹理随项目提供。
+
+## 运行与部署
+
+使用 Node.js 20.19+ 或 22.12 及以上版本，运行以下命令，再打开终端显示的本地地址。
 
 ```sh
 npm ci
 npm run dev
 ```
+
+每次推送到 `main` 后，Cloudflare Pages 自动执行 `npm test && npm run build`，测试和构建都通过后发布 `dist/`。
 
 ## 观察方法
 
