@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { instance } from './geometry.js'
+import { lens, prefilter, iris } from './lens.js'
 import { smooth, V } from './simulation.js'
 
 const quadVertex = /* glsl */ `
@@ -63,12 +64,22 @@ export function lighting(scene, garden) {
   shadow.radius = 4.5
   shadow.intensity = 0.75
   const rim = new T.DirectionalLight(0x99dcff, 2.82)
-  rim.position.set(6, 8, -12)
+  // A second light-space depth map lets the backlight pass between filaments.
+  rim.target.position.set(2, -1, -5)
+  rim.position.set(17, 19, -35)
+  rim.castShadow = true
+  rim.shadow.mapSize.set(1536, 1536)
+  Object.assign(rim.shadow.camera, { left: -23, right: 23, top: 19, bottom: -19, near: 8, far: 76 })
+  rim.shadow.camera.updateProjectionMatrix()
+  rim.shadow.normalBias = 0.023
+  rim.shadow.bias = -0.00032
+  rim.shadow.radius = 3.2
+  rim.shadow.intensity = 0.74
   const fill = new T.HemisphereLight(0x9acbff, 0xd8c6af, 0.84)
   const reflector = new T.DirectionalLight(0xffe0b3, 0.45)
   reflector.position.set(7, 1, 6)
   const macro = new T.DirectionalLight(0xfff4da, 0)
-  scene.add(rim, key, key.target, fill, reflector, macro)
+  scene.add(rim, rim.target, key, key.target, fill, reflector, macro)
   const cool = new T.Color(0xf3f8ff),
     warm = new T.Color(0xffc184)
   const forward = V()
@@ -222,18 +233,10 @@ void main(){
 }
 `
 
-const optical = /* glsl */ `
-uniform sampler2D beauty, depth, glare;
-uniform vec2 viewport, clipping;
-uniform float focus, inFocus, aperture;
-varying vec2 st;
-float distanceAt(vec2 uv) {
-  float d = texture2D(depth,uv).x;
-  return clipping.x * clipping.y / (clipping.y - d*(clipping.y - clipping.x));
-}
-float random(vec2 p) {
-  return fract(52.982 * fract(dot(p, vec2(.06711056,.00583715))));
-}
+const optical =
+  lens +
+  /* glsl */ `
+uniform sampler2D glare, defocused;
 vec3 rolloff(vec3 x) {
   vec3 bright = max(x-.62,0.);
   return min(x,vec3(.62)) + .395 * (1. - exp(-bright*2.53));
@@ -242,28 +245,14 @@ void main() {
   float z = distanceAt(st);
   vec2 texel = 1. / viewport;
   float farBack = step(clipping.y * .995, z);
-  float coc = clamp((abs(z - focus)-inFocus)/max(z,focus*.6) * aperture,0.,1.);
-  float r = mix(coc * .009, .0006, farBack) * viewport.y;
+  float r = radius * abs(circle(z));
   float noise = random(gl_FragCoord.xy);
-  float angle = noise*6.283;
-  mat2 rotation = mat2(-.73737, .67549, -.67549, -.73737);
-  vec2 offset = vec2(cos(angle),sin(angle));
-  vec3 color = texture2D(beauty,st).rgb;
-  float occlusion = 0.;
-  if (r > .82) {
-    float weights = 1.;
-    for (int i = 0; i < 16; i++) {
-      float radius = sqrt((float(i) + .5)/16.) * r;
-      vec2 pos = st + offset * texel * radius;
-      vec3 c = texture2D(beauty,pos).rgb;
-      float d = distanceAt(pos);
-      float weight = (1. + min(1., dot(c,vec3(.33)))) * (z < focus ? 1. : smoothstep(-.13, -.02, (d-z)/focus));
-      color += c * weight;
-      weights += weight;
-      offset = rotation * offset;
-    }
-    color /= weights;
-  } else if (farBack < .5) {
+  vec3 color = radiance(st,z);
+  if (r < 2.8 && farBack < .5) {
+    float angle = noise*6.283;
+    mat2 rotation = mat2(-.73737, .67549, -.67549, -.73737);
+    vec2 offset = vec2(cos(angle),sin(angle));
+    float occlusion = 0.;
     // Only micro-shadows within the focal plane; avoid dark halos at silhouettes.
     float unit = z * .03;
     float along = .9;
@@ -275,10 +264,17 @@ void main() {
     }
     color *= 1. - .069 * occlusion;
   }
+  // A small tent filter joins neighbouring aperture samples without
+  // downsampling fine detail in the plane of focus.
+  vec4 blur = texture2D(defocused,st);
+  if(r>.57 || blur.a>.009){
+    vec2 k = texel * 1.28;
+    blur = .4*blur + .15*(texture2D(defocused,st+k)+texture2D(defocused,st-k)
+                + texture2D(defocused,st+vec2(k.x,-k.y))+texture2D(defocused,st+vec2(-k.x,k.y)));
+    color = mix(color,blur.rgb,max(smoothstep(.57,2.8,r),smoothstep(.014,.29,blur.a)));
+  }
   float vignette = smoothstep(.18,.78,length(st - vec2(.5,.5)));
   color *= 1. - .57*vignette;
-  // Atmospheric separation behind the subject; retain natural night blues in the shadows.
-  color *= 1. - .39 * smoothstep(7.,22.,z-focus) * (1.-farBack);
   float value = dot(color,vec3(.22,.7,.08));
   color = mix(vec3(value),color,1.1);
   color = max(color, vec3(0.));
@@ -305,6 +301,8 @@ export function createOptics(canvas, garden) {
     minFilter: T.LinearMipmapLinearFilter,
     generateMipmaps: true,
   })
+  const half = new T.WebGLRenderTarget(2, 2, { type, depthBuffer: false })
+  const bokeh = half.clone()
   const viewport = new T.Vector2()
   const dew = dewPass(garden)
   const uniforms = {
@@ -316,8 +314,15 @@ export function createOptics(canvas, garden) {
     focus: { value: 46 },
     inFocus: { value: 5 },
     aperture: { value: 3.6 },
+    radius: { value: 14 },
+    defocused: { value: bokeh.texture },
   }
   const bright = quad({ viewport: uniforms.viewport, beauty: uniforms.beauty }, highlights)
+  const reduce = quad(uniforms, prefilter)
+  const blur = quad(
+    { viewport: uniforms.viewport, radius: uniforms.radius, prepared: { value: half.texture } },
+    iris
+  )
   const post = quad(uniforms, optical)
   const flat = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1)
   const capture = dew.drops.material.uniforms.previous
@@ -326,6 +331,8 @@ export function createOptics(canvas, garden) {
     viewport.set(Math.round(w * pixelRatio), Math.round(h * pixelRatio))
     renderer.setSize(viewport.x, viewport.y, false)
     rt.setSize(viewport.x, viewport.y)
+    half.setSize(Math.ceil(viewport.x / 2), Math.ceil(viewport.y / 2))
+    bokeh.setSize(half.width, half.height)
     haze.setSize(Math.max(2, Math.ceil(viewport.x / 5)), Math.max(2, Math.ceil(viewport.y / 5)))
     capture.value?.dispose()
     capture.value = new T.FramebufferTexture(viewport.x, viewport.y)
@@ -336,6 +343,10 @@ export function createOptics(canvas, garden) {
     uniforms.clipping.value.set(camera.near, camera.far)
     uniforms.focus.value = focus
     uniforms.inFocus.value = spread
+    const macro = smooth(31, 2, focus / Math.max(1, camera.zoom))
+    const scale = Math.min(viewport.x, viewport.y)
+    uniforms.radius.value = Math.max(4, scale * (0.0104 + macro * 0.013) * Math.sqrt(Math.max(1, camera.zoom)))
+    uniforms.aperture.value = 2.12 + 1.45 * macro
     renderer.setRenderTarget(rt)
     renderer.clear()
     renderer.render(scene, camera)
@@ -346,6 +357,10 @@ export function createOptics(canvas, garden) {
     }
     renderer.setRenderTarget(haze)
     renderer.render(bright, flat)
+    renderer.setRenderTarget(half)
+    renderer.render(reduce, flat)
+    renderer.setRenderTarget(bokeh)
+    renderer.render(blur, flat)
     renderer.setRenderTarget(null)
     renderer.render(post, flat)
   }

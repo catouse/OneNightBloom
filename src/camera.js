@@ -1,5 +1,19 @@
 import * as T from 'three'
-import { clamp, COAT, FPS, inFlower, mix, onMoth, pollenPoint, smooth, V } from './simulation.js'
+import {
+  clamp,
+  COAT,
+  FPS,
+  ANTHER,
+  ANTHER_OFFSET,
+  STIGMA,
+  STIGMA_OFFSET,
+  inFlower,
+  mix,
+  onMoth,
+  pollenPoint,
+  smooth,
+  V,
+} from './simulation.js'
 
 // Raycaster sees the rectangular mesh even where the cut-out texture is clear.
 export function visibleHit({ object, uv }) {
@@ -13,6 +27,53 @@ export function visibleHit({ object, uv }) {
 
 function view(center, distance, yaw = 0, pitch = 0, spread = distance * 0.113) {
   return { center, distance, yaw, pitch, spread, shift: 0, focusOffset: 0, zoom: 1 }
+}
+
+// Measure focus along the optical axis, independently of framing the composition.
+function depthOffset(shot, target) {
+  const towardLens = V().setFromSphericalCoords(1, Math.PI / 2 - shot.pitch, shot.yaw)
+  return shot.center.clone().sub(target).dot(towardLens)
+}
+
+// The default tracking shot follows the exposed lip. For grains deeper in
+// the cluster, lean sideways around nearby grains as the lens closes in.
+function clearNeighbors(shot, p, grains, target) {
+  const close = smooth(6, 1.3, shot.distance)
+  const m = p.moth
+  const landing = m.supportTarget === 0 ? smooth(0.64, 0.94, m.support) : 0
+  if (!close && !landing) return
+  const axis = V().setFromSphericalCoords(1, Math.PI / 2 - shot.pitch, shot.yaw)
+  const lean = V()
+  for (const other of grains) {
+    if (other === target) continue
+    const offset = pollenPoint(p, other).sub(shot.center)
+    const z = offset.dot(axis)
+    if (z <= 0 || z > 0.44) continue
+    offset.addScaledVector(axis, -z)
+    const r = offset.length()
+    const margin = other.radius + target.radius * 0.76
+    if (r > margin + 0.008) continue
+    const weight = smooth(0, 0.024, z) * smooth(0.44, 0.31, z) * smooth(margin + 0.008, margin - 0.008, r)
+    lean.addScaledVector(
+      offset,
+      (-weight * Math.max(0, margin + 0.004 - r)) / (Math.max(0.006, r) * Math.max(0.044, z))
+    )
+  }
+  // At the donor the underside of the moth is overhead. Favour a lateral
+  // sidestep rather than tilting the lens up into the approaching scales.
+  if (shot.pitch > -0.2) lean.y *= smooth(0.09, -0.2, shot.pitch)
+  axis.addScaledVector(lean.clampLength(0, 0.235), close).normalize()
+  if (landing) {
+    // Seen through the gap between the two folded legs, a grain on the
+    // inside of the brush stays visible as the moth rocks while feeding.
+    const site = shot.center.clone().sub(m.pos).applyQuaternion(m.q.clone().invert())
+    const between = onMoth(m, V(0.24, -0.88, 0.67))
+      .sub(shot.center)
+      .normalize()
+    axis.lerp(between, landing * smooth(0.15, 0.04, site.z)).normalize()
+  }
+  shot.pitch = Math.asin(axis.y)
+  shot.yaw = Math.atan2(axis.x, axis.z)
 }
 
 function lerpView(a, b, t) {
@@ -72,7 +133,20 @@ export function framing(mode, p, w, aspect, garden, dew, selected = 0) {
       0.22 * returning
     const yaw =
       mix(-0.24, -0.1, crossing) + 0.29 * returning - 0.76 * nearLobe + 0.455 * release + 0.021 * nearAnther
-    const shot = view(pos, distance, yaw, pitch, distance * 0.138)
+    const shot = view(pos, distance, yaw, pitch, distance * mix(0.049, 0.092, flight))
+    if (selected) clearNeighbors(shot, p, w.pollen, grain)
+    // Rack from the dehiscent lip to the coat to the wet lobe. Weight the
+    // actual approach and withdrawal, not a scheduled arrival time.
+    const face = -grain.radius * 0.72
+    const lip = inFlower(p.flowers[0], ANTHER.clone().sub(ANTHER_OFFSET))
+    const lobe = inFlower(p.flowers[1], STIGMA.clone().sub(STIGMA_OFFSET))
+    const swept = pickup ? smooth(0, 0.83, p.t - pickup / FPS) : 0
+    const atLip = mix(depthOffset(shot, lip) - 0.097, depthOffset(shot, chest), swept)
+    const atLobe = depthOffset(shot, lobe) - 0.083 * p.flowers[1].scale
+    const transfer = deposit ? smooth(0, 0.68, p.t - deposit / FPS) : 0
+    const target = mix(mix(face, atLip, nearAnther * 0.7), atLobe, nearLobe * 0.5 + 0.32 * transfer)
+    const tolerance = Math.min(shot.spread * 0.57, grain.radius * 1.45)
+    shot.focusOffset = clamp(target, face - tolerance, face + tolerance)
     if (grain.released === null) return shot
     const age = p.t - grain.released / FPS
     const landing = smooth(-3.8, -8.4, pos.y)
@@ -88,7 +162,10 @@ export function framing(mode, p, w, aspect, garden, dew, selected = 0) {
   if (mode === 'moth') {
     const axis = onMoth(p.moth, V(0.14, 1.24, 0))
     const center = axis.lerp(p.moth.tip, 0.14 * p.moth.reach)
-    return view(center, 18.6, -0.13 + 0.31 * secondView, 0.022, 3.75)
+    const shot = view(center, 18.6, -0.13 + 0.31 * secondView, 0.022, 2.52)
+    const eye = onMoth(p.moth, V(-1.175, 0.116, 0.57))
+    shot.focusOffset = depthOffset(shot, eye.lerp(p.moth.mouth, 0.72 * p.moth.reach))
+    return shot
   }
   if (mode === 'eye' || mode === 'farEye') {
     const s = mode === 'eye' ? 1 : -1
@@ -96,7 +173,9 @@ export function framing(mode, p, w, aspect, garden, dew, selected = 0) {
     const from = V(-0.36, 0.08, 0.935 * s)
       .applyQuaternion(p.moth.q)
       .normalize()
-    return view(eye, 2.49, Math.atan2(from.x, from.z), Math.asin(from.y), 0.5)
+    const shot = view(eye, 2.49, Math.atan2(from.x, from.z), Math.asin(from.y), 0.129)
+    shot.focusOffset = -0.224
+    return shot
   }
   if (mode === 'drop') {
     const { drops, impact, released } = p.water
@@ -111,7 +190,9 @@ export function framing(mode, p, w, aspect, garden, dew, selected = 0) {
     const distance = mix(3.37 + 1.44 * gap * meeting, 9.05, edge) - 5.29 * rest
     const yaw = 0.26 - 0.42 * edge + 0.28 * rest
     const pitch = 0.69 - 0.56 * edge + 0.58 * rest
-    return view(center, distance, yaw, pitch, 0.21 * distance)
+    const shot = view(center, distance, yaw, pitch, 0.085 * distance + 0.17 * gap * meeting)
+    shot.focusOffset = depthOffset(shot, a.pos) - 0.39 * a.r
+    return shot
   }
   if (mode === 'dew') {
     const { leaf, drop } = dew
@@ -121,7 +202,9 @@ export function framing(mode, p, w, aspect, garden, dew, selected = 0) {
       .applyQuaternion(leaf.quaternion)
       .add(V(0.05, 0.13, 1.5))
       .normalize()
-    return view(center, drop.r * 14, Math.atan2(from.x, from.z), Math.asin(from.y), drop.r * 2.1)
+    const shot = view(center, drop.r * 14, Math.atan2(from.x, from.z), Math.asin(from.y), drop.r * 1.18)
+    shot.focusOffset = -drop.r * 0.43
+    return shot
   }
   if (mode === 'beetle') {
     const q = garden.beetle.getWorldQuaternion(new T.Quaternion())
@@ -138,7 +221,9 @@ export function framing(mode, p, w, aspect, garden, dew, selected = 0) {
     const center = inFlower(f, V(0, -0.44, core ? 4.93 : 4.1))
     const size = mix(19.5, 32.8, smooth(0.05, 0.9, f.open))
     const yaw = i ? -0.49 : 0.27
-    return view(center, (core ? 13.1 : size) * f.scale, yaw, 0.26, core ? 3.4 : 5.1)
+    const shot = view(center, (core ? 13.1 : size) * f.scale, yaw, 0.26, (core ? 1.14 : 4.83) * f.scale)
+    shot.focusOffset = depthOffset(shot, i ? f.stigma : f.anther) * (core ? 1 : 0.38)
+    return shot
   }
   const unfold = smooth(7, 37, p.t)
   const center = V(-3.45, 0.15, 2.4).lerp(
@@ -175,6 +260,7 @@ export class Viewer {
     const nearby = mode === 'pollen' && this.mode === mode
     this.mode = mode
     this.grain = grain
+    this.lastTime = null
     this.zoomFactor = 1
     const duration = nearby ? 0.4 : mode === 'pollen' ? Math.min(1.4, 3 / rate) : 1.04
     this.transition = this.frame && !instant ? { start: this.frame, elapsed: 0, duration } : null
@@ -189,6 +275,12 @@ export class Viewer {
         // Widen the lens in portrait. Moving the camera backwards puts it behind
         // the foreground foliage and hides the far flower during the crossing.
         end.zoom = Math.min(1, c.aspect / 0.96) / this.zoomFactor
+        if (this.mode === 'pollen') {
+          // At the highest magnification a single grain fills the depth of
+          // field. Bias the rack toward its visible wall instead of its host.
+          const surface = -0.82 * w.pollen[this.grain].radius
+          end.focusOffset = mix(end.focusOffset, surface, smooth(1, 2.55, 1 / this.zoomFactor))
+        }
         const lift = this.mode === 'pollen' ? smooth(2.6, 10, end.distance) * 0.22 : 0
         end.shift = (c.aspect < 0.87 ? 0.103 : 0.038) - lift
       }
@@ -202,9 +294,32 @@ export class Viewer {
     } else this.frame = end
     const { center, distance, yaw, pitch, spread, shift, focusOffset, zoom } = this.frame
     c.position.setFromSphericalCoords(distance, Math.PI / 2 - pitch, yaw).add(center)
-    c.lookAt(center)
+    // Damping follows world time. A scrub, pause or jump always resolves to
+    // the requested still, with no residual motion from the previous shot.
+    const span = spread / Math.pow(Math.max(zoom, 1), 0.85)
+    const elapsed = p.t - this.lastTime
+    const track =
+      this.lastTime !== null &&
+      dt > 0 &&
+      elapsed > 0 &&
+      elapsed < 0.32 &&
+      !this.transition &&
+      this.mode !== 'manual'
+    this.lastTime = p.t
+    const focus = distance + focusOffset
+    if (track) {
+      const lag = this.aim.sub(center).multiplyScalar(Math.exp(-elapsed / 0.048))
+      lag.clampLength(0, distance * 0.017)
+      this.aim.add(center)
+      this.focus = focus + clamp((this.focus - focus) * Math.exp(-elapsed / 0.089), -span * 0.42, span * 0.42)
+    } else {
+      this.aim = center.clone()
+      this.focus = focus
+    }
+    c.lookAt(this.aim)
     c.near = Math.min(0.105, distance * 0.018)
-    c.zoom = zoom
+    // A small change in field of view accompanies the moving focus group.
+    c.zoom = zoom * (1 + 0.017 * smooth(21, 1.1, this.focus) + (0.036 * (distance - this.focus)) / distance)
     c.updateProjectionMatrix()
     if (shift) {
       c.projectionMatrix.elements[9] -= shift
@@ -215,11 +330,11 @@ export class Viewer {
     const g = w.pollen[this.grain]
     const anchor = pollenPoint(p, g).project(c)
     return {
-      focus: distance + focusOffset,
-      spread,
+      focus: this.focus,
+      spread: span,
       anchor,
       radius: g.radius,
-      zoom,
+      zoom: c.zoom,
       moving: !!this.transition,
     }
   }
@@ -286,7 +401,7 @@ export class Viewer {
       }
       v.focusOffset *= near / v.distance
       v.distance = near
-      v.spread = Math.min(6, near * 0.146)
+      v.spread = Math.min(6, near * mix(0.054, 0.134, smooth(1.7, 19, near)))
     }
     this.invalidate()
   }

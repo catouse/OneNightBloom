@@ -13,6 +13,7 @@ import {
   random,
 } from './simulation.js'
 import { tube, combine, instance, instances, mesh, ellipsoid } from './geometry.js'
+import { petalMaterial } from './tissue.js'
 import { layout, waterPetal, sections, fold, vertex, trace, ROWS, COLS } from './petals.js'
 
 const color = (v) => new T.Color(v)
@@ -28,7 +29,7 @@ function corolla(parent, silk, rng, second, dew) {
   const uv = new Float32Array(count * 2)
   const colors = new Float32Array(count * 3)
   const indices = []
-  const tissue = new Float32Array(count * 2)
+  const tissue = new Float32Array(count * 4)
   const striae = new Float32Array(count),
     transverse = new Float32Array(count)
   let k = 0
@@ -36,6 +37,8 @@ function corolla(parent, silk, rng, second, dew) {
     const { j, phase, tint } = petal
     petal.lines = sections(petal, rows)
     const sepal = j === 0
+    const density = (sepal ? 1.56 : 1.04) + 0.14 * cos(phase * 2 + petal.a)
+    const warmth = sin(phase * 3 + petal.a)
     const base = color(sepal ? 0x746236 : 0xbca369)
     const middle = color(sepal ? 0xde744b : j === 1 ? 0xf2ede4 : 0xfff8e4)
     const tip = color(sepal ? 0xf5b191 : 0xfdfcff)
@@ -50,7 +53,9 @@ function corolla(parent, silk, rng, second, dew) {
         const { across, height } = fold(petal, line, x)
         transverse[k] = across
         striae[k] = height
-        tissue[2 * k] = edge ** 3 + (1 - edge ** 3) * smooth(0.81, 1, v)
+        tissue[4 * k] = edge ** 3 + (1 - edge ** 3) * smooth(0.81, 1, v)
+        tissue[4 * k + 2] = phase
+        tissue[4 * k + 3] = density * (1 + 0.081 * sin(phase + x * 15 + v * 7))
         uv[k * 2] = 0.5 + 0.475 * x * (0.55 + 0.45 * s) + 0.017 * sin(phase)
         uv[k * 2 + 1] = v
         const col = base
@@ -60,6 +65,8 @@ function corolla(parent, silk, rng, second, dew) {
         if (sepal) col.lerp(color(0xffd9af), edge ** 3 * 0.46)
         else col.lerp(color(0xfff9f3), edge ** 4 * 0.55)
         col.multiplyScalar(mix(0.38, 1.16, smooth(0.01, 0.52, v)) * (1 - 0.055 * cos(5 * x + phase) * s))
+        col.r *= 1 + 0.025 * warmth
+        col.b *= 1 - 0.055 * warmth
         col.toArray(colors, k * 3)
         if (c < cols && v < 1) {
           const next = k + cols + 1
@@ -68,60 +75,17 @@ function corolla(parent, silk, rng, second, dew) {
       }
     }
   }
-  geometry.setAttribute('tissue', new T.BufferAttribute(tissue, 2).setUsage(T.DynamicDrawUsage))
+  geometry.setAttribute('tissue', new T.BufferAttribute(tissue, 4).setUsage(T.DynamicDrawUsage))
   geometry.setAttribute('position', new T.BufferAttribute(positions, 3).setUsage(T.DynamicDrawUsage))
   geometry.setAttribute('color', new T.BufferAttribute(colors, 3))
   geometry.setAttribute('uv', new T.BufferAttribute(uv, 2))
   geometry.setIndex(indices)
   geometry.boundingSphere = new T.Sphere(V(0, 0, 1), 16.4)
-  const material = new T.MeshStandardMaterial({
-    map: silk,
-    bumpMap: silk,
-    bumpScale: 0.029,
-    roughness: 0.47,
-    side: T.DoubleSide,
-    vertexColors: true,
-    transparent: true,
-    forceSinglePass: true,
-    depthWrite: true,
-  })
-  const glow = { value: 0.32 }
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms.filmLight = glow
-    shader.vertexShader =
-      'attribute vec2 tissue; varying vec2 vTissue;\n' +
-      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vTissue = tissue;')
-    shader.fragmentShader =
-      'uniform float filmLight; varying vec2 vTissue;\n' +
-      shader.fragmentShader.replace(
-        '#include <opaque_fragment>',
-        /* glsl */ `
-      // Thin-tissue transmission. The backlit edge glows more than the fleshy base.
-      vec3 toMoon = normalize(mat3(viewMatrix) * vec3(.39, .51, -.77));
-      float edge = pow(1.0 - abs(dot(normal, normalize(vViewPosition))), 2.3);
-      float scatter = pow(max(0., dot(-normal, toMoon)), 1.8);
-      float thickness = smoothstep(0.05, .9, vMapUv.y) * .72 + .28;
-      float lip = smoothstep(.33, 1., vTissue.x);
-      float occluded = vTissue.y * (.28 + .72 * vTissue.x);
-      float key = smoothstep(.03,.85,dot(reflectedLight.directDiffuse,vec3(.23,.66,.11)));
-      // Adjacent layers filter the light. Thin margins have a narrow cool rim.
-      outgoingLight *= mix(.89,1.,key) * (1. - .28*occluded);
-      vec3 backlight = vec3(.64,.88,1.22) * (scatter * .83 + edge * .55 + .18 + .37*lip);
-      outgoingLight += diffuseColor.rgb * filmLight * thickness * backlight * (1.-.66*occluded);
-      outgoingLight += vec3(.64,.89,1.) * (.085 + .14*scatter) * pow(vTissue.x, 6.) * thickness;
-      outgoingLight *= vec3(1.14,1.18,1.24);
-      outgoingLight += filmLight * 1.24 * vec3(1.,.65,.185) * diffuseColor.rgb * (1.-smoothstep(.0,.48,vMapUv.y));
-      diffuseColor.a = 1. - (.042+.096*scatter+.093*lip) * thickness * (1.-edge) * (1.-occluded);
-      #include <opaque_fragment>
-    `
-      )
-    dew.shade(shader)
-  }
+  const material = petalMaterial(silk, dew)
   const model = mesh(parent, geometry, material)
   let lastCanopy, lastRevision
   const point = V()
-  function grow(f, env) {
-    glow.value = 0.31 + 0.47 * env.brightness
+  function grow(f) {
     const { canopy, age } = f
     if (canopy === lastCanopy && lastRevision === canopy.revision) return false
     lastCanopy = canopy
@@ -133,7 +97,7 @@ function corolla(parent, silk, rng, second, dew) {
         const pressed = l.s * pressure
         for (let k = l.k; k <= l.k + cols; k++) {
           vertex(row, transverse[k], striae[k], point).toArray(positions, k * 3)
-          tissue[2 * k + 1] = pressed
+          tissue[4 * k + 1] = pressed
         }
       })
     }
@@ -325,13 +289,13 @@ export function createFlower(scene, maps, second, seed, dew) {
     drops.push({ id: dew.reserve(), r, petal, u, v })
   }
   const normal = V()
-  function update(f, env) {
+  function update(f) {
     group.position.copy(f.pos)
     group.quaternion.copy(f.q)
     group.scale.setScalar(f.scale)
     core.scale.setScalar(f.core)
     bead.scale.set(f.bead * 1.26, f.bead * 1.21, f.bead)
-    const changed = petals.grow(f, env)
+    const changed = petals.grow(f)
     for (const drop of drops) {
       if (changed) {
         drop.local = petals.at(drop.petal, drop.u, drop.v, drop.r, normal)

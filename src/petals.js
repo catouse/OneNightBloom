@@ -75,7 +75,9 @@ export function fold(p, line, x) {
   const wave = 0.047 * sin(19 * v + 4 * x + phase) + 0.025 * sin(33 * v + x * 6 + phase)
   const ripple = 0.017 * sin(x * 18 + 4 * v + phase) + 0.026 * sin(x * 10 + phase + v)
   const across = half * x * (1 + wave * edge * v)
-  const height = half * (0.175 * x * x + twist * v * x + ripple + wave * edge ** 3) + 0.014 * sin(x * PI * 8)
+  const pleat = 0.013 * sin(x * 28 + v * 2.9 + phase) * edge
+  const height =
+    half * (0.175 * x * x + twist * v * x + ripple + pleat + wave * edge ** 3) + 0.014 * sin(x * PI * 8)
   return { across, height }
 }
 

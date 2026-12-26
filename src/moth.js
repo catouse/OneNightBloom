@@ -14,10 +14,12 @@ import {
   smooth,
   TAU,
   V,
-  wingPhase,
 } from './simulation.js'
+import { exine } from './exine.js'
+import { coat } from './coat.js'
+import { wings } from './wings.js'
 import { antenna, root, tip } from './scent.js'
-import { combine, dynamicTube, ellipsoid, instance, instances, mesh, surface, tube } from './geometry.js'
+import { combine, dynamicTube, ellipsoid, instance, mesh, surface, tube } from './geometry.js'
 
 const { sin, cos, PI, abs, sqrt } = Math
 const shade = (hex) => new T.Color(hex)
@@ -25,57 +27,106 @@ const umber = new T.MeshStandardMaterial({ color: 0x442817, roughness: 0.63 })
 const beige = new T.MeshStandardMaterial({ color: 0xd3a165, roughness: 0.62 })
 const chitin = new T.MeshStandardMaterial({ color: 0x28190e, roughness: 0.45, side: T.DoubleSide })
 
-function eyes(head) {
+function eyes(head, garden) {
+  const petals = [new T.Vector4(), new T.Vector4()]
+  const axes = [V(), V()]
+  const light = { value: 0.4 }
   const eye = new T.ShaderMaterial({
+    uniforms: { garden: { value: garden }, petals: { value: petals }, axes: { value: axes }, light },
     vertexShader: /* glsl */ `
-      varying vec3 n,view;
+      varying vec3 n,view,tangent;
       varying vec2 v;
       void main() {
         v = uv;
         vec4 mv=modelViewMatrix*vec4(position,1.);
         n=normalize(normalMatrix*normal);
+        tangent=normalMatrix*vec3(position.z,0.,-position.x);
         view=-mv.xyz;
         gl_Position=projectionMatrix*mv;
       }
     `,
     fragmentShader: /* glsl */ `
-      varying vec3 n,view;
+      varying vec3 n,view,tangent;
       varying vec2 v;
+      uniform sampler2D garden;
+      uniform vec4 petals[2];
+      uniform vec3 axes[2];
+      uniform float light;
+
       void main(){
-        vec2 p = v * vec2(92.,46.);
-        vec2 tile = vec2(1.,1.73205);
+        vec2 p=v*vec2(116.,58.);
+        vec2 tile=vec2(1.,1.73205);
         vec2 a=mod(p,tile)-tile*.5, b=mod(p-tile*.5,tile)-tile*.5;
         vec2 cell=dot(a,a)<dot(b,b)?a:b;
-        float d=max(abs(cell.x),dot(abs(cell),vec2(.5,.866)));
+        float d=max(abs(cell.x),dot(abs(cell),vec2(.5,.866025)));
         float aa=length(fwidth(p));
-        float facet=(1.-smoothstep(.4-min(.12,aa),.5,d))*(1.-smoothstep(.2,1.,aa));
-        vec3 N=normalize(n + vec3(cell*.06,0.)*facet);
+        float detail=1.-smoothstep(.33,1.26,aa);
+        float seam=smoothstep(.38-min(.11,aa*.35),.5,d)*detail;
+        vec2 id=floor(2.*(p-cell)/tile+.5);
+        float dye=fract(52.982*fract(dot(id,vec2(.06711,.005837))));
+        vec3 T=normalize(tangent);
+        vec3 B=normalize(cross(n,T));
         vec3 V=normalize(view);
+        vec3 axis=normalize(n);
+        // Each ommatidium has its own convex lens above a light-absorbing core.
+        vec2 tilt=cell*(.13+.075*dye) + .034*(dye-.5);
+        vec3 N=normalize(axis+detail*(tilt.x*T+tilt.y*B));
         vec3 R=reflect(-V,N);
-        float sheen=pow(1.-max(0.,dot(N,V)),2.);
-        float spec=pow(max(0.,dot(R,normalize(vec3(-.43,.76,.58)))),43.);
-        float moon=pow(max(0.,dot(R,normalize(vec3(.59,.68,-.3)))),15.);
-        vec3 c=mix(vec3(.009,.005,.004),vec3(.105,.058,.027),sheen + .28 * facet);
-        c+=vec3(.2,.33,.41) * pow(max(N.y,0.),4.);
-        c+=vec3(.65,.92,1.) * (2.7*spec+1.5*moon);
-        c*=.77+.23*facet;
+        vec3 world=(vec4(R,0.)*viewMatrix).xyz;
+        vec2 uv=.5+vec2(atan(world.x,world.z)*.159155,asin(clamp(world.y,-1.,1.))*.31831);
+        vec3 trees=textureLod(garden,uv,1.36).rgb;
+        float edge=1.-clamp(dot(axis,V),0.,1.);
+        float pupil=smoothstep(.923,.998,dot(axis,V));
+        float tint=clamp(.25+1.46*edge+detail*(dye-.5)*.29,0.,1.);
+        vec3 c=mix(vec3(.039,.021,.007),vec3(.014,.042,.054),tint);
+        c*= (1.-.85*pupil)*(.69+light)*(.96-.36*seam+.19*detail*(dye-.5));
+        c+=trees*(.49+1.22*edge)*(.35+1.45*light);
+        for(int i=0;i<2;i++){
+          vec4 bloom=petals[i];
+          float facing=dot(bloom.xyz,world);
+          vec3 right=normalize(cross(axes[i],bloom.xyz));
+          float a=atan(dot(right,world),dot(cross(bloom.xyz,right),world));
+          float r=sqrt(max(0.,1.-facing)/max(.001,1.-bloom.w));
+          float radial=sin(13.*a+2.*sin(3.*a));
+          float overlap=.15*cos(9.*a-.5*r)+.16*radial;
+          float petal=1.-smoothstep(.7+overlap,1.03+overlap,r);
+          vec3 tint=mix(vec3(.55,.33,.057),vec3(.38,.45,.5),smoothstep(.12,.42,r));
+          c+=tint*light*petal*(.62+.18*radial+.22*sin(19.*a-r));
+        }
+        float spec=pow(max(0.,dot(R,normalize(vec3(-.43,.76,.58)))),65.);
+        float rim=pow(max(0.,dot(world,normalize(vec3(.52,.62,-.84)))),18.);
+        c+=vec3(.87,.94,1.)*(.45+light)*2.25*spec+vec3(.35,.66,1.)*rim;
+        c+=vec3(.035,.083,.115)*pow(edge,2.3);
+        c*=1.-.17*seam;
         gl_FragColor=vec4(c,1.);
       }
     `,
   })
   for (const side of [-1, 1]) {
-    const o = mesh(head, new T.SphereGeometry(1, 44, 29), eye)
+    const o = mesh(head, new T.SphereGeometry(1, 72, 48), eye)
     o.position.set(-1.175, 0.116, 0.38 * side)
     o.scale.set(0.305, 0.31, 0.253)
     o.userData.subject = side === 1 ? 'eye' : 'farEye'
+  }
+  return (p) => {
+    light.value = p.env.brightness
+    const head = onMoth(p.moth, V(-1.175, 0.116, 0))
+    p.flowers.forEach((f, i) => {
+      const center = inFlower(f, V(0, 0, 3.7)).sub(head)
+      const radius = f.scale * (1 + 8.6 * f.open)
+      const cutoff = center.length() / Math.hypot(center.length(), radius)
+      center.normalize()
+      petals[i].set(center.x, center.y, center.z, cutoff)
+      axes[i].set(0, 1, 0).applyQuaternion(f.q)
+    })
   }
 }
 
 // Each section has a continuous shell and short, swept three-dimensional scales.
 function velvet(parent, rng, fur) {
-  const positions = [],
-    normals = [],
-    colors = []
+  const hairs = []
+  const abdomen = new T.Group()
+  parent.add(abdomen)
   const scaleMat = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.91, side: T.DoubleSide })
   const skinMat = new T.MeshStandardMaterial({
     map: fur,
@@ -135,6 +186,10 @@ function velvet(parent, rng, fur) {
     return { p: V(x, y, z), n, col }
   }
   for (let i = 0; i < 3; i++) {
+    const owner = i === 2 ? abdomen : parent
+    const positions = [],
+      normals = [],
+      colors = []
     const tint = []
     const shell = surface(48, 60, (x, y) => {
       const { p, col } = section(i, x * 2 - 1, y * TAU)
@@ -142,7 +197,7 @@ function velvet(parent, rng, fur) {
       return p
     })
     shell.setAttribute('color', new T.Float32BufferAttribute(tint, 3))
-    mesh(parent, shell, skinMat)
+    mesh(owner, shell, skinMat)
     const nScales = [5400, 16300, 11300][i]
     for (let k = 0; k < nScales; k++) {
       const a = rng() * TAU
@@ -164,6 +219,15 @@ function velvet(parent, rng, fur) {
       col.multiplyScalar(0.39 + 1.76 * rng())
       const end = p.clone().addScaledVector(dir, scale)
       p.addScaledVector(n, -0.004)
+      if (chest > 0.4 && p.x > -0.73 && p.x < 0.18 && p.z > -0.235 && p.z < 0.56) {
+        // The underside has longer guard hairs among the short swept scales.
+        const lift = smooth(0.4, 1, chest) * 0.61
+        const exposed = end.clone().sub(p).dot(n)
+        end.addScaledVector(n, (reach - exposed) * lift)
+        lateral.x += lateral.y * 0.36 - lateral.z * 0.47
+        hairs.push({ root: p, n, tip: end, width: lateral, col })
+        continue
+      }
       const left = p.clone().add(lateral),
         right = p.clone().sub(lateral)
       for (const v of [left, right, end]) {
@@ -173,70 +237,19 @@ function velvet(parent, rng, fur) {
         colors.push(col.r * mult, col.g * mult, col.b * mult)
       }
     }
+    const g = new T.BufferGeometry()
+    g.setAttribute('position', new T.Float32BufferAttribute(positions, 3))
+    g.setAttribute('normal', new T.Float32BufferAttribute(normals, 3))
+    g.setAttribute('color', new T.Float32BufferAttribute(colors, 3))
+    mesh(owner, g, scaleMat, false)
   }
-  const g = new T.BufferGeometry()
-  g.setAttribute('position', new T.Float32BufferAttribute(positions, 3))
-  g.setAttribute('normal', new T.Float32BufferAttribute(normals, 3))
-  g.setAttribute('color', new T.Float32BufferAttribute(colors, 3))
-  mesh(parent, g, scaleMat, false)
-}
-
-function wings(group, atlas) {
-  const mat = new T.MeshStandardMaterial({
-    map: atlas,
-    bumpMap: atlas,
-    bumpScale: 0.024,
-    roughness: 0.72,
-    side: T.DoubleSide,
-    alphaTest: 0.45,
-  })
-  mat.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <opaque_fragment>',
-      /* glsl */ `
-      float edge = 1.-abs(dot(normal,normalize(vViewPosition)));
-      outgoingLight = outgoingLight * vec3(1.2,1.16,1.07) + diffuseColor.rgb * (.32+edge*.38);
-      #include <opaque_fragment>
-    `
-    )
-  }
-  const frames = []
-  for (const sign of [-1, 1]) {
-    for (const fore of [false, true]) {
-      const pivot = new T.Group()
-      pivot.position.set(fore ? -0.27 : 0.066, 0.34, sign * 0.33)
-      group.add(pivot)
-      const uv = []
-      const wing = surface(18, 32, (u, v) => {
-        const tx = u * (fore ? 1 : 0.61)
-        const split = 0.486 + smooth(0.24, 0.54, tx) * 0.049
-        const ty = fore ? split * v : split + (1 - split) * v
-        uv.push(tx, 1 - ty)
-        const span = (tx - 0.011) * 5.99
-        const x = (ty - (fore ? 0.285 : 0.561)) * 4.05 + (fore ? 0.78 : 1.03) * u
-        const camber = 0.18 * sin(PI * v) * sin(u * PI) - 0.24 * u * u + 0.027 * sin(48 * v + 12 * u) * u
-        return V(x, camber, span * sign)
-      })
-      wing.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
-      mesh(pivot, wing, mat)
-      frames.push({ pivot, sign, fore })
-    }
-  }
-  return (t, moth, env) => {
-    const phase = wingPhase(t)
-    for (const { pivot, sign, fore } of frames) {
-      const k = moth.support
-      const stroke = sin(phase + (fore ? 0.08 : -0.12) + sign * 0.09)
-      const banking = moth.bank * sign * (1 - k)
-      const angle = mix(0.89 + (0.525 + banking * 0.16) * stroke, 0.91 + 0.088 * stroke, k)
-      const sweep = mix(0.34 + 0.12 * cos(phase), 0.39, k)
-      pivot.rotation.order = 'YXZ'
-      pivot.rotation.set(
-        -sign * (angle + (fore ? 0.024 : -0.027) + env.wind * 0.061 * sign),
-        sign * (sweep - banking * 0.24),
-        0.08 * cos(phase) * (1 - k)
-      )
-    }
+  const bend = coat(parent, hairs, scaleMat)
+  return (p, w) => {
+    const feed = p.moth.support * p.moth.reach
+    const pump = feed * (0.012 + 0.021 * sin(p.t * 6.75 + 0.38 * sin(p.t * 2.75)))
+    abdomen.scale.set(1 - 0.48 * pump, 1 + pump, 1 + 0.86 * pump)
+    abdomen.position.set(0.54 * (1 - abdomen.scale.x), 0.24 * pump, 0)
+    bend(p, w)
   }
 }
 
@@ -339,7 +352,16 @@ function legs(group, flowers) {
         .clone()
         .lerp(joint, 0.24)
         .add(V(-0.075, -0.08, 0.045 * Math.sign(ankle.z)))
-      update([root, joint, tarsus, paw])
+      // Fold the joints in sequence as weight shifts. Keep the last
+      // segment of each gripping foot planted on its own filament.
+      const load = m.support * m.reach
+      const step = load * smooth(0.52, 1, sin(p.t * 3.72 + i * 2.43))
+      joint.y += step * 0.036
+      joint.x -= step * 0.019
+      tarsus.z += Math.sign(ankle.z) * step * 0.022
+      const toe = paw.clone().lerp(tarsus, 0.27)
+      toe.y += 0.029 * step
+      update([root, joint, tarsus, toe, paw])
       cap.position.copy(joint)
     })
   }
@@ -349,8 +371,8 @@ export function createMoth(scene, maps, seed, flowers) {
   const group = new T.Group()
   group.userData.subject = 'moth'
   scene.add(group)
-  velvet(group, random(seed + 49), maps.fur)
-  eyes(group)
+  const breathe = velvet(group, random(seed + 49), maps.fur)
+  const reflect = eyes(group, maps.garden)
   const sweep = feelers(group)
   const flap = wings(group, maps.wings)
   const grip = legs(group, flowers)
@@ -364,7 +386,7 @@ export function createMoth(scene, maps, seed, flowers) {
   }
   return {
     group,
-    update(p, w) {
+    update(p, w, rate = 0) {
       const m = p.moth
       group.position.copy(m.pos)
       group.quaternion.copy(m.q)
@@ -380,8 +402,10 @@ export function createMoth(scene, maps, seed, flowers) {
           .add(bend)
       })
       proboscis(path)
+      breathe(p, w)
+      reflect(p)
       sweep(p.t, m.support)
-      flap(p.t, m, p.env)
+      flap(p.t, m, p.env, rate)
       grip(p, m.supportTarget ?? w.target)
     },
   }
@@ -389,96 +413,46 @@ export function createMoth(scene, maps, seed, flowers) {
 
 // All grains have persistent identities. The marked grain occupies the exact contact site.
 export function createPollen(scene, seed) {
-  const rng = random(seed + 338)
   const group = new T.Group()
   scene.add(group)
   group.userData.subject = 'pollen'
-  const granular = new T.MeshStandardMaterial({ color: 0xffb126, emissive: 0x793800, roughness: 0.58 })
-  const others = instances(group, granular, GRAINS - 1, new T.IcosahedronGeometry(1, 5), false)
-  others.frustumCulled = false
-  const rind = others.geometry.attributes.position
-  const flecks = []
-  for (let i = 0; i < rind.count; i++) {
-    const x = rind.getX(i),
-      y = rind.getY(i),
-      z = rind.getZ(i)
-    const ridge = Math.sin(14 * y + 3 * z) * Math.cos(19 * x - 4 * z)
-    const spine = Math.max(0, Math.sin(26 * y + x) * Math.cos(23 * x - 9 * z)) ** 5
-    const relief = 0.982 + 0.055 * ridge + 0.133 * spine
-    rind.setXYZ(i, x * relief, y * relief, z * relief)
-    flecks.push(1 + 0.18 * ridge, 0.92 + 0.42 * ridge + spine, 0.68 + 0.27 * ridge + spine)
-  }
-  others.geometry.setAttribute('color', new T.Float32BufferAttribute(flecks, 3))
-  granular.vertexColors = true
-  for (let i = 0; i < others.count; i++) {
-    others.setColorAt(
-      i,
-      shade(0xffdcaa)
-        .lerp(shade(0xfffbe2), rng())
-        .multiplyScalar(0.76 + rng() * 0.84)
-    )
-  }
-  const grain = new T.Group()
-  group.add(grain)
-  const shell = new T.IcosahedronGeometry(1, 15)
-  const pos = shell.attributes.position
-  const cols = []
-  for (let i = 0; i < pos.count; i++) {
-    const v = V().fromBufferAttribute(pos, i)
-    const pores = cos(Math.atan2(v.z, v.x) * 3) * (1 - v.y * v.y)
-    const crease = smooth(0.87, 0.995, pores)
-    const r = 1 + 0.022 * cos(v.y * 38) * sin(v.x * 37 + v.z * 31) - crease * 0.073
-    pos.setXYZ(i, v.x * r, v.y * r, v.z * r)
-    const c = shade(0xffc10b)
-      .lerp(shade(0xc35301), crease)
-      .multiplyScalar(0.65 + rng() * 0.95)
-    cols.push(c.r, c.g, c.b)
-  }
-  shell.setAttribute('color', new T.Float32BufferAttribute(cols, 3))
-  mesh(
-    grain,
-    shell,
-    new T.MeshStandardMaterial({ vertexColors: true, emissive: 0xb44d02, roughness: 0.46 }),
-    false
-  )
-  const spines = instances(
-    grain,
-    new T.MeshStandardMaterial({ color: 0xffe676, emissive: 0x853208 }),
-    153,
-    new T.ConeGeometry(0.073, 0.24, 5),
-    false
-  )
-  for (let i = 0; i < 153; i++) {
-    const a = i * 2.399964,
-      y = i / 76 - 1,
-      b = sqrt(1 - y * y)
-    const n = V(cos(a) * b, y, sin(a) * b)
-    instance(spines, i, n.clone().multiplyScalar(1.042), 1, 0.56 + rng() * 0.58, 1, n)
-  }
+  const { grain, others, material, colors, detail } = exine(group, GRAINS, seed)
   const axis = V(1, 0, 0)
   const rot = new T.Quaternion()
-  const host = (p, g) =>
-    g.rotation ?? (g.place === 'anther' ? p.flowers[0].q : g.place === 'stigma' ? p.flowers[1].q : p.moth.q)
+  const spin = new T.Quaternion()
+  function orientation(p, g) {
+    const host =
+      g.rotation ?? (g.place === 'anther' ? p.flowers[0].q : g.place === 'stigma' ? p.flowers[1].q : p.moth.q)
+    rot.copy(host)
+    const movedAt = g.deposited ?? g.picked
+    if (movedAt !== null && p.t - movedAt / FPS < 0.21) {
+      const from = g.deposited !== null ? p.moth.q : p.flowers[0].q
+      rot.slerp(from, 1 - smooth(0, 0.21, p.t - movedAt / FPS))
+    }
+    return rot.multiply(spin.setFromAxisAngle(axis, g.spin))
+  }
   const order = (others.userData.grainIndices = [])
-  return (p, w, selected = 0) => {
-    group.userData.activeGrain = selected
+  return (p, w, selected = 0, camera) => {
+    // Keep tint and rotation attached to each grain when its instance slot changes.
+    if (group.userData.activeGrain !== selected) {
+      group.userData.activeGrain = selected
+      material.color.copy(colors[selected])
+      let slot = 0
+      colors.forEach((color, i) => {
+        if (i === selected) return
+        order[slot] = i
+        others.setColorAt(slot++, color)
+      })
+      others.instanceColor.needsUpdate = true
+    }
     const marked = w.pollen[selected]
     grain.position.copy(pollenPoint(p, marked))
     grain.scale.setScalar(marked.radius)
-    grain.quaternion.copy(host(p, marked))
-    const movedAt = marked.deposited ?? marked.picked
-    if (movedAt !== null) {
-      const from = marked.deposited !== null ? p.moth.q : p.flowers[0].q
-      grain.quaternion.slerp(from, 1 - smooth(0, 0.21, p.t - movedAt / FPS))
-    }
-    grain.rotateX(marked.spin)
-    let k = 0
-    for (let i = 0; i < w.pollen.length; i++) {
-      if (i === selected) continue
-      order[k] = i
-      const g = w.pollen[i]
-      rot.setFromAxisAngle(axis, g.spin + i * 2.41).premultiply(host(p, g))
-      instance(others, k++, pollenPoint(p, g), g.radius, g.radius, g.radius, rot)
+    grain.quaternion.copy(orientation(p, marked))
+    detail(camera)
+    for (let k = 0; k < order.length; k++) {
+      const g = w.pollen[order[k]]
+      instance(others, k, pollenPoint(p, g), g.radius, g.radius, g.radius, orientation(p, g))
     }
     others.boundingSphere = null
     others.instanceMatrix.needsUpdate = true
