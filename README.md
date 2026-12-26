@@ -1,6 +1,6 @@
 # 一夜花开
 
-[从傍晚开始](https://one-night-bloom.pages.dev/) · [盛放全景](https://one-night-bloom.pages.dev/?t=50&pause) · [跟随一粒花粉](https://one-night-bloom.pages.dev/?view=pollen&seed=528)
+[从傍晚开始](https://bloom.catou.se/) · [盛放全景](https://bloom.catou.se/?t=50&pause) · [跟随一粒花粉](https://bloom.catou.se/?view=pollen&seed=528)
 
 用 Three.js 和 WebGL 2 观察热带庭院里的昙花与天蛾。所有纹理随项目提供。
 
