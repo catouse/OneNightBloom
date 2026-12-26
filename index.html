@@ -63,6 +63,7 @@
       <aside id="observation" hidden>
         <button class="glass" id="home" aria-label="返回全景"><svg><use href="#backIcon"/></svg>全景</button>
         <div id="subject"><strong></strong><span></span></div>
+        <button class="glass" id="lens" hidden></button>
       </aside>
       <div id="tracker" aria-hidden="true" hidden></div>
       <output id="notice" role="status" hidden></output>
@@ -87,7 +88,7 @@
         <h2 id="guideTitle">观察指南</h2>
         <div class="guideRow">
           <svg><use href="#moonIcon"/></svg>
-          <div><h3>看昙花开放</h3><p>从时间轴上的「含苞」开始，观察外萼松开、花瓣逐层舒展。拖动时间轴可以回看，空格键暂停或继续。</p></div>
+          <div><h3>看昙花开放</h3><p>看外萼松开、花瓣舒展。<button class="example" id="seekDrop">跟随露珠</button>，看它合并、滑落。拖动时间轴回看，空格键暂停或继续。</p></div>
         </div>
         <div class="guideRow">
           <svg><use href="#expandIcon"/></svg>
@@ -95,11 +96,11 @@
         </div>
         <div class="guideRow">
           <svg><use href="#pollenIcon"/></svg>
-          <div><h3>跟随一粒花粉</h3><p>跟拍会定位到访花时刻。观察金圈里的花粉从花药沾到天蛾胸毛上，再落到另一朵花的柱头。</p></div>
+          <div><h3>跟随一粒花粉</h3><p>观察金圈里的花粉从花药沾上天蛾胸毛，再落到另一朵花的柱头。近景中点另一粒花粉可切换跟拍。</p></div>
         </div>
         <div class="guideRow">
           <svg><use href="#windIcon"/></svg>
-          <div><h3>改变庭院环境</h3><p>微风会吹动枝叶，打断天蛾取食。光线太强时，天蛾会在花外徘徊，调暗后才会靠近。</p></div>
+          <div><h3>观察天蛾寻花</h3><p><button class="example" id="seekScent">跟随花香</button>，看触角怎样引导天蛾。试试微风吹散花香，或调亮灯光让天蛾暂时飞离。</p></div>
         </div>
         <button id="begin">从花苞开始</button>
       </dialog>

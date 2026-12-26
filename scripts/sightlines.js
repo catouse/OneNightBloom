@@ -12,6 +12,7 @@ const seed = Number(process.argv[2]) || 528
 const aspect = Number(process.argv[3]) || 16 / 9
 const gust = Number(process.argv[4]) || 0
 const stride = Math.max(1, Math.floor(Number(process.argv[5]) || 4))
+const water = process.argv[6] === 'drop'
 const night = new Night(seed)
 const scene = new T.Scene()
 const drops = []
@@ -57,11 +58,14 @@ let frames = 0,
   run = 0,
   lastView,
   biggest = 0
-for (let i = 69 * FPS; i <= 120 * FPS; i += stride) {
+for (let i = (water ? 34 : 69) * FPS; i <= (water ? 52 : 120) * FPS; i += stride) {
+  if (gust && night.world.step < gust * FPS && i >= gust * FPS) {
+    night.seek(gust * FPS)
+    night.act('wind')
+  }
   const w = night.seek(i)
-  if (gust && i === gust * FPS) night.act('wind')
   const p = sample(w)
-  const shot = framing('pollen', p, w, aspect)
+  const shot = framing(water ? 'drop' : 'pollen', p, w, aspect)
   flowers.forEach((f, j) => f.update(p.flowers[j], p.env))
   garden.update(p, 900)
   moth.update(p, w)
@@ -70,14 +74,17 @@ for (let i = 69 * FPS; i <= 120 * FPS; i += stride) {
   const pos = V()
     .setFromSphericalCoords(shot.distance, Math.PI / 2 - shot.pitch, shot.yaw)
     .add(shot.center)
-  const dest = pollenPoint(p, w.pollen[0].place).clone()
+  const drop = p.water.drops[0]
+  const dest = water ? drop.pos.clone() : pollenPoint(p, w.pollen[0])
+  const distance = dest.distanceTo(pos)
   if (lastView) biggest = Math.max(biggest, (Math.abs(shot.distance - lastView.distance) * FPS) / stride)
   lastView = shot
   ray.set(pos, dest.sub(pos).normalize())
-  ray.far = shot.distance - 0.043
+  ray.far = distance - (water ? 0.77 * drop.r : 0.043)
   ray.near = 0.01
   const hit = ray.intersectObjects(blockers, false).find(visibleHit)
   const bead = drops.find((d) => {
+    if (!d.r || (water && d.pos === drop.pos)) return false
     const s = ray.ray.direction.dot(d.pos.clone().sub(pos))
     return s > 0 && s < ray.far && ray.ray.distanceSqToPoint(d.pos) < d.r * d.r
   })
@@ -90,7 +97,7 @@ for (let i = 69 * FPS; i <= 120 * FPS; i += stride) {
         'by',
         hit ? names.get(hit.object) : 'water',
         'depth gap',
-        shot.distance - (hit?.distance ?? 0),
+        distance - (hit?.distance ?? 0),
         'camera',
         pos.toArray()
       )

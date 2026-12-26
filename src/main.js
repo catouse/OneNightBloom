@@ -3,7 +3,7 @@ import { createOptics, lighting } from './optics.js'
 import { createMoth, createPollen } from './moth.js'
 import { createGarden } from './garden.js'
 import { createFlower } from './flower.js'
-import { Night, sample, DEFAULT_SEED, FPS, END, clamp } from './simulation.js'
+import { Night, sample, DEFAULT_SEED, FPS, END, GRAINS, clamp } from './simulation.js'
 import { Viewer } from './camera.js'
 import { setupUI } from './interface.js'
 
@@ -48,6 +48,7 @@ function run(maps) {
     'first',
     'second',
     'moth',
+    'scent',
     'core',
     'secondCore',
     'pollen',
@@ -55,13 +56,15 @@ function run(maps) {
     'eye',
     'farEye',
     'dew',
+    'drop',
     'firefly0',
     'firefly1',
   ]
   const mode = modes.includes(params.get('view')) ? params.get('view') : 'home'
-  const initial = { home: 0, pollen: 69, second: 85, secondCore: 103 }
+  const initial = { home: 0, pollen: 69, scent: 59, drop: 34, second: 85, secondCore: 103 }
   let t = params.has('t') ? clamp(Number(params.get('t')) || 0, 0, END) : (initial[mode] ?? 50)
-  const state = { playing: !params.has('pause') && t < END, scrubbing: false, rate: 1, mode }
+  const grain = clamp(Math.trunc(Number(params.get('grain')) || 1), 1, GRAINS) - 1
+  const state = { grain, playing: !params.has('pause') && t < END, scrubbing: false, rate: 1, mode }
   let last = 0,
     pending = false,
     resized = true
@@ -77,18 +80,22 @@ function run(maps) {
     t = clamp(time, 0, END)
     const hiddenSubject =
       (state.mode === 'pollen' && t < 49) ||
+      (state.mode === 'drop' && t < 25) ||
       (state.mode === 'core' && t < 30) ||
       (state.mode === 'secondCore' && t < 65)
     if (manual && hiddenSubject) select('home')
     last = 0
     invalidate()
   }
-  function select(mode, fromVisit = false) {
-    if (mode === 'pollen' && fromVisit) {
-      seek(69)
+  function select(mode, fromVisit = false, grain = 0) {
+    if (fromVisit && mode in initial && mode !== 'home') {
+      seek(initial[mode])
       state.playing = true
     }
-    if (mode !== 'manual' && (mode !== state.mode || mode === 'dew')) viewer.go(mode, false, state.rate)
+    if (mode !== 'manual' && (mode !== state.mode || mode === 'dew' || state.grain !== grain)) {
+      viewer.go(mode, false, state.rate, grain)
+    }
+    state.grain = grain
     state.mode = mode
     invalidate()
   }
@@ -174,20 +181,16 @@ function run(maps) {
     const w = night.seek(Math.floor(t * FPS))
     const p = sample(w, t)
     flowers.forEach((f, i) => f.update(p.flowers[i], p.env))
-    garden.update(p, canvas.height)
+    garden.update(p, canvas.height, state.mode === 'scent')
     moth.update(p, w)
-    pollen(p, w)
+    pollen(p, w, state.grain)
     const shot = viewer.update(p, w, dt)
     flowers.forEach((f) => f.detail(viewer.camera))
     lights(viewer.camera, p.env, shot.focus)
     optics.draw(scene, viewer.camera, shot.focus, shot.spread)
     ui.update(p, w, state, shot)
     if (!loading.hidden) loading.hidden = true
-    measure?.(
-      elapsed,
-      shot.moving ? 'transition' : w.step - w.gustStep < 5.5 * FPS ? 'wind' : state.mode,
-      w.step
-    )
+    measure?.(elapsed, shot.moving ? 'transition' : w.step - w.gustStep < 5.5 * FPS ? 'wind' : state.mode, w.step)
     if ((state.playing && !state.scrubbing) || shot.moving) invalidate()
     else last = 0
   }
@@ -199,7 +202,7 @@ function run(maps) {
     last = 0
     invalidate()
   })
-  viewer.go(mode, true)
+  viewer.go(mode, true, 1, grain)
 }
 
 try {

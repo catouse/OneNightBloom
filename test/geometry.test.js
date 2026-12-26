@@ -57,7 +57,7 @@ test('the marked grain stays attached, and neighbours pass around it during both
     const w = night.seek(i),
       p = sample(w)
     update(p, w)
-    const center = pollenPoint(p, w.pollen[0].place)
+    const center = pollenPoint(p, w.pollen[0])
     assert.ok(center.distanceTo(marked.position) < 1e-8)
     for (let j = 0; j < grains.count; j++) {
       grains.getMatrixAt(j, matrix)

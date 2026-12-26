@@ -27,7 +27,7 @@ test('a grain touches both surfaces before changing hands and keeps its ID', () 
   const marked = w.pollen[0]
   let last = marked.place,
     changes = 0,
-    previous = sample(w)
+    previous = pollenPoint(sample(w), marked)
   for (let i = 0; i < allSteps; i++) {
     tick(w)
     const p = sample(w)
@@ -39,12 +39,12 @@ test('a grain touches both surfaces before changing hands and keeps its ID', () 
       const coat = onMoth(p.moth, COAT)
       assert.ok(coat.distanceTo(changes ? target.stigma : target.anther) < 0.001)
       assert.ok(target.nectar.distanceTo(p.moth.tip) < 0.03)
-      assert.ok(pollenPoint(previous, last).distanceTo(pollenPoint(p, marked.place)) < 0.008)
-      assert.deepEqual(inventory(w), changes ? [9, 7, 12] : [9, 19, 0])
+      assert.ok(previous.distanceTo(pollenPoint(p, marked)) < 0.008)
+      assert.equal(changes ? marked.deposited : marked.picked, w.step)
       last = marked.place
       changes++
     }
-    previous = p
+    previous = pollenPoint(p, marked)
   }
   assert.equal(changes, 2)
   assert.deepEqual(
@@ -65,7 +65,8 @@ test('a gust before contact leaves anthers intact, then the moth can retry', () 
   assert.deepEqual(inventory(n.world), [GRAINS, 0, 0])
   assert.equal(n.world.consumed, 0)
   n.seek(allSteps)
-  assert.deepEqual(inventory(n.world), [9, 7, 12])
+  assert.ok(inventory(n.world)[2] > 0)
+  assert.equal(n.world.pollen[0].place, 'stigma')
 })
 
 test('feeding stops on withdrawal and only transferred pollen travels on', () => {
@@ -75,12 +76,19 @@ test('feeding stops on withdrawal and only transferred pollen travels on', () =>
   n.seek(78 * FPS)
   assert.equal(n.world.state, 'withdraw')
   const amount = n.world.consumed
+  const attached = n.world.pollen.filter((g) => g.picked).map((g) => g.id)
   n.seek(86 * FPS)
   close(n.world.consumed, amount)
   assert.ok(amount > 0)
-  assert.deepEqual(inventory(n.world), [9, 19, 0])
+  assert.ok(attached.length > 0 && attached.length < GRAINS)
+  assert.deepEqual(
+    n.world.pollen.filter((g) => g.picked).map((g) => g.id),
+    attached
+  )
+  assert.equal(n.world.pollen.filter((g) => g.place === 'stigma').length, 0)
   n.seek(allSteps)
-  assert.deepEqual(inventory(n.world), [9, 7, 12])
+  assert.ok(inventory(n.world)[2] > 0)
+  assert.equal(n.world.pollen[0].place, 'stigma')
   assert.equal(n.world.events.filter((e) => e.state === 'sip' && e.target === 0).length, 1)
 })
 
@@ -130,7 +138,8 @@ test('strong light delays approach without advancing the flower or forcing a tra
   assert.equal(n.world.consumed, 0)
   n.act('light', 0)
   n.seek(allSteps)
-  assert.deepEqual(inventory(n.world), [9, 7, 12])
+  assert.ok(inventory(n.world)[2] > 0)
+  assert.equal(n.world.pollen[0].place, 'stigma')
   const paused = new Night()
   paused.act('light', 1)
   paused.seek(allSteps)
@@ -173,7 +182,7 @@ test('different frame sampling and cameras leave the fixed-step model unchanged'
   for (let i = 0; i < allSteps; i += 7) {
     a.seek(i)
     const p = sample(a.world, (i + 0.65) / FPS)
-    for (const mode of ['home', 'moth', 'first', 'core', 'secondCore', 'pollen']) {
+    for (const mode of ['home', 'moth', 'first', 'core', 'secondCore', 'pollen', 'scent', 'drop']) {
       const shot = framing(mode, p, a.world, 0.46)
       assert.ok(shot.distance > 0 && Number.isFinite(shot.center.lengthSq()))
     }
@@ -212,11 +221,94 @@ test('32 seeded nights with and without changes conserve nectar and grains at ev
       )
       assert.ok(
         w.pollen.length === GRAINS &&
-          w.pollen.every((g, j) => g.id === j + 1 && ['anther', 'coat', 'stigma'].includes(g.place)),
+          w.pollen.every(
+            (g, j) =>
+              g.id === j + 1 &&
+              ['anther', 'coat', 'stigma', 'air', 'fallen'].includes(g.place) &&
+              Number.isFinite(g.local.lengthSq())
+          ),
         msg
       )
       if (w.state === 'sip') assert.ok(p.moth.tip.distanceTo(p.flowers[w.target].nectar) < 0.03, msg)
     }
     if (!interventions) assert.equal(w.pollen[0].place, 'stigma')
   }
+})
+
+test('every transfer happens in contact, in place and in order, without a fixed transfer count', () => {
+  const n = new Night()
+  const w = n.seek(70 * FPS)
+  const previous = w.pollen.map((g) => ({ place: g.place, local: g.local.clone() }))
+  while (w.step < allSteps) {
+    tick(w)
+    const p = sample(w)
+    for (const [i, g] of w.pollen.entries()) {
+      const prev = previous[i]
+      if (prev.place !== g.place) {
+        assert.equal(w.state, 'sip')
+        assert.equal(w.target, prev.place === 'anther' ? 0 : 1)
+        assert.ok(pollenPoint(p, prev).distanceTo(pollenPoint(p, g)) < 0.009, 'moved grain ' + g.id)
+        assert.equal(g.place, w.target ? 'stigma' : 'coat')
+        assert.equal(w.target ? g.deposited : g.picked, w.step)
+      }
+      prev.place = g.place
+      prev.local.copy(g.local)
+    }
+  }
+  const picks = w.pollen.filter((g) => g.picked)
+  const arrivals = w.pollen.filter((g) => g.deposited)
+  assert.ok(picks.length < GRAINS && arrivals.length < picks.length)
+  assert.ok(new Set(picks.map((g) => g.picked)).size > 4)
+  assert.ok(new Set(arrivals.map((g) => g.deposited)).size > 1)
+  assert.ok(arrivals.every((g) => g.picked && g.picked < g.deposited))
+})
+
+test('interruption changes the pickup and a crosswind can dislodge individual grains in transit', () => {
+  const calm = new Night().seek(allSteps)
+  const shortened = new Night()
+  shortened.seek(76 * FPS)
+  shortened.act('wind')
+  const short = shortened.seek(allSteps)
+  assert.ok(inventory(short)[0] > inventory(calm)[0])
+  const windy = new Night()
+  windy.seek(86 * FPS)
+  windy.act('wind')
+  const lost = windy.seek(91 * FPS).pollen.filter((g) => g.place === 'air')
+  assert.ok(lost.length > 0)
+  const drop = lost[0].local.y
+  windy.seek(93 * FPS)
+  assert.ok(lost[0].local.y < drop)
+  const final = windy.seek(allSteps)
+  assert.equal(inventory(final)[0], inventory(calm)[0])
+  assert.ok(inventory(final)[2] < inventory(calm)[2])
+  assert.ok(lost.every((g) => g.place === 'fallen' && g.leaf !== undefined))
+  for (const grain of lost) {
+    const p = sample(final)
+    const point = pollenPoint(p, grain)
+    assert.ok(point.y > -16 && point.y < -5)
+    assert.ok(framing('pollen', p, final, 1.78, null, null, grain.id - 1).center.distanceTo(point) < 1e-8)
+  }
+  assert.ok(final.pollen.every((g) => !g.released || (g.picked < g.released && !g.deposited)))
+})
+
+test('rewinding exactly to a checkpoint preserves same-step inputs and invalidates a changed future', () => {
+  const night = new Night(),
+    reference = new Night()
+  for (const n of [night, reference]) {
+    n.seek(35 * FPS)
+    n.act('light', 0.49)
+    n.act('wind')
+    n.seek(65 * FPS)
+    n.act('wind')
+  }
+  night.seek(85 * FPS)
+  night.act('light', 0.99)
+  night.seek(allSteps)
+  assert.equal(night.seek(35 * FPS).lamp, 0.49)
+  assert.equal(night.world.gustStep, 35 * FPS)
+  for (const n of [night, reference]) {
+    n.seek(65 * FPS)
+    n.act('light', 0.35)
+  }
+  assert.deepEqual(night.seek(113 * FPS), reference.seek(113 * FPS))
 })

@@ -1,46 +1,30 @@
-import { Euler, Quaternion, Vector3 } from 'three'
-
-export const FPS = 60
-export const END = 120
-export const DEFAULT_SEED = 528
-export const GRAINS = 28
-export const TAU = Math.PI * 2
-export const V = (x, y, z) => new Vector3(x, y, z)
-export const clamp = (x, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x))
-export const mix = (a, b, k) => a + (b - a) * k
-export function smooth(a, b, x) {
-  const t = clamp((x - a) / (b - a))
-  return t * t * (3 - 2 * t)
-}
-
-export function random(seed) {
-  let s = seed >>> 0
-  return () => {
-    s = (Math.imul(s, 1664525) + 1013904223) >>> 0
-    return s / 4294967296
-  }
-}
-
-// Distances in centimetres. Local +Z follows the floral tube, +X points to the moth's tail.
-export const flowers = [
-  { id: 'first', base: V(-5.45, -1.2, 0), yaw: 0.57, tilt: 0.555, scale: 1, lag: 0 },
-  { id: 'second', base: V(18.25, -6.15, -15.1), yaw: -0.84, tilt: 0.59, scale: 0.703, lag: 35 },
-]
-export const ANTHER = V(2.48, -0.77, 6.14)
-export const STIGMA = V(0.21, 0.96, 7.24)
-export const COAT = V(-0.275, -0.746, 0.18)
-export const MOUTH = V(-1.35, -0.23, 0.055)
-export const ANTHER_OFFSET = V(-0.024, 0.074, 0.109)
-export const STIGMA_OFFSET = V(0.046, 0.071, 0.098)
-export const NECTAR = V(0.15, -0.34, 0.36)
-const landing = [-0.42, -2.14]
-const poseRotation = (yaw, pitch = 0.1, bank = 0) =>
-  new Quaternion().setFromEuler(new Euler(bank, yaw, pitch, 'YXZ'))
-const worldPoint = (f, v) => v.clone().multiplyScalar(f.scale).applyQuaternion(f.q).add(f.pos)
-export const inFlower = (f, v) => worldPoint(f, v.clone().multiplyScalar(f.core))
-export const onMoth = (m, v) => v.clone().applyQuaternion(m.q).add(m.pos)
-export const pollenPoint = (p, place) =>
-  place === 'anther' ? p.flowers[0].anther : place === 'coat' ? onMoth(p.moth, COAT) : p.flowers[1].stigma
+import { Euler, Quaternion } from 'three'
+import {
+  V,
+  FPS,
+  END,
+  DEFAULT_SEED,
+  TAU,
+  NECTAR,
+  COAT,
+  MOUTH,
+  ANTHER,
+  STIGMA,
+  flowers,
+  landing,
+  random,
+  clamp,
+  smooth,
+  inFlower,
+  onMoth,
+  poseRotation,
+} from './anatomy.js'
+import { breeze, disperse, smell } from './scent.js'
+import { dewPair, advanceWater } from './dew.js'
+import { canopy, bendPetals } from './petals.js'
+import { brush, carry, pollenPatch } from './pollen.js'
+export { pollenPoint } from './pollen.js'
+export * from './anatomy.js'
 
 export function createWorld(seed = DEFAULT_SEED) {
   const rng = random(seed)
@@ -59,10 +43,21 @@ export function createWorld(seed = DEFAULT_SEED) {
     nectar: [1, 1],
     consumed: 0,
     walked: 0,
-    pollen: Array.from({ length: GRAINS }, (_, i) => ({ id: i + 1, place: 'anther' })),
+    pollen: pollenPatch(seed),
+    blooms: [canopy(seed), canopy(seed + 500)],
+    perch: 0,
     events: [],
     signals: [0, 0],
+    bias: [0, 0],
+    velocity: V(),
+    casting: false,
+    lastTrace: 0,
+    visited: -1,
+    learned: -1,
+    plumes: [[], []],
   }
+  world.water = dewPair(world.blooms[0])
+  advanceWater(world, sample(world))
   return world
 }
 
@@ -72,15 +67,16 @@ export function environment(w, t) {
   const sunset = 1 - smooth(0, 68, t)
   const brightness = clamp(0.075 + 0.42 * sunset + w.lamp * 0.83)
   const wind = gust * (0.74 + 0.26 * Math.sin(dt * 6.6))
-  return { gust, wind, sunset, brightness, lamp: w.lamp }
+  return { gust, wind, sunset, brightness, lamp: w.lamp, air: breeze(t, w.phaseOffset, wind) }
 }
 
-function plant(spec, t, env, nectar) {
+function plant(spec, t, env, nectar, canopy) {
   const age = t - spec.lag
   const sway = 0.018 * Math.sin(t * 0.82 - spec.lag) + env.wind * 0.15
   const flutter = 0.006 * Math.sin(1.58 * t + spec.lag) + env.gust * 0.04 * Math.sin(4.8 * t)
   const f = {
     id: spec.id,
+    canopy,
     age,
     scale: spec.scale,
     open: smooth(15, 65, age),
@@ -119,8 +115,8 @@ function patrol(w, t, env) {
   }
 }
 
-export function contact(f, i) {
-  const q = poseRotation(landing[i], 0.12, -0.08)
+export function contact(f, i, yaw = 0) {
+  const q = poseRotation(landing[i] + yaw, 0.12, -0.08)
   const pos = (i ? f.stigma : f.anther).clone().sub(COAT.clone().applyQuaternion(q))
   return { pos, q }
 }
@@ -129,12 +125,12 @@ function motion(w, t, env, plants) {
   const i = w.target
   const f = plants[i]
   const dt = t - w.since / FPS
-  const { pos, q } = contact(f, i)
+  const brushAngle = w.state === 'sip' ? 0.064 * Math.sin(2.26 * dt) : 0
+  const { pos, q } = contact(f, i, w.perch + brushAngle)
   const air = patrol(w, t, env)
   let reach = 0,
     support = 0
   if (['leave', 'withdraw', 'cross'].includes(w.state)) support = w.startSupport * (1 - smooth(0, 0.71, dt))
-  const hover = (x, y, z) => pos.add(V(x, y + 0.12 * Math.sin(t * 3.5), z))
   const fromStart = (u) => {
     pos.lerp(w.start, 1 - u)
     q.slerp(w.rotation, 1 - u)
@@ -145,35 +141,24 @@ function motion(w, t, env, plants) {
     case 'withdraw':
     case 'leave': {
       const u = smooth(0, 3.8, dt)
-      pos.copy(air.pos)
-      q.copy(air.q)
+      if (w.state === 'withdraw' && w.target === 1 && w.start.x > 12) {
+        pos.add(V(4.1 + env.wind, 3.45, 5.6))
+        q.copy(poseRotation(-2.39, -0.12))
+      } else {
+        pos.copy(air.pos)
+        q.copy(air.q)
+      }
       fromStart(u)
       pos.y += Math.sin(u * Math.PI) * 1.4
       pos.z += Math.sin(u * Math.PI) * 2.8
       reach = w.startReach * (1 - smooth(0, 1.5, dt))
       break
     }
-    case 'cross': {
-      const u = smooth(0, 11, dt)
-      // A rising arc clears the tips of the near bloom, then turns towards the far one.
-      hover(3.68, 2.86, 5.24)
-      q.copy(poseRotation(-2.39, -0.12))
-      fromStart(u)
-      const arc = Math.sin(u * Math.PI)
-      pos.add(V(1.78 * arc, 5 * arc, 7.2 * arc))
-      q.multiply(poseRotation(-arc * 1.51, -0.21 * arc, 0.24 * arc))
-      reach = w.startReach * (1 - smooth(0.25, 2.5, dt))
+    case 'cross':
+    case 'search':
+      pos.copy(w.flight).addScaledVector(w.velocity, t - w.step / FPS)
+      q.copy(w.heading)
       break
-    }
-    case 'search': {
-      const u = smooth(0, 6.5, dt)
-      hover(1.52, 0.99, 2.4)
-      q.copy(poseRotation(landing[i] + 0.23, 0.03, -0.05))
-      fromStart(u)
-      const circle = Math.sin(Math.PI * u)
-      pos.add(V(0.62 * circle, (1.45 + 0.55 * Math.sin(dt * 2.2)) * circle, 1.29 * circle))
-      break
-    }
     case 'probe': {
       const u = smooth(0, 3.9, dt)
       fromStart(u)
@@ -181,9 +166,13 @@ function motion(w, t, env, plants) {
       support = smooth(1.35, 3.9, dt)
       break
     }
-    case 'sip':
+    case 'sip': {
+      // Rock along the supporting organ as the legs shift their weight.
+      const stroke = smooth(0.7, 1.8, dt) * Math.sin(2.05 * dt + w.phaseOffset)
+      pos.addScaledVector(V(1, -0.04, i ? 0 : -0.22).applyQuaternion(f.q), stroke * 0.073)
       reach = support = 1
       break
+    }
     case 'rest':
       return air
   }
@@ -192,9 +181,10 @@ function motion(w, t, env, plants) {
 
 export function sample(w, t = w.step / FPS) {
   const env = environment(w, t)
-  const plants = flowers.map((f, i) => plant(f, t, env, w.nectar[i]))
+  const plants = flowers.map((f, i) => plant(f, t, env, w.nectar[i], w.blooms[i]))
   const moth = motion(w, t, env, plants)
   // A disturbed take-off can change the next destination while feet still touch the old bloom.
+  moth.bank = V(0, 1, 0).applyQuaternion(moth.q).z
   moth.supportTarget = w.state === 'probe' || w.state === 'sip' ? w.target : w.supportTarget
   const mouth = onMoth(moth, MOUTH)
   const retracting = ['leave', 'cross', 'withdraw'].includes(w.state)
@@ -218,7 +208,18 @@ export function sample(w, t = w.step / FPS) {
       glow: (0.28 + 0.72 * pulse) * (1 - smooth(0.39, 0.86, env.brightness)),
     }
   })
-  return { t, env, flowers: plants, moth, fireflies, crawl, walked: w.walked + crawl * (t - w.step / FPS) }
+  return {
+    t,
+    step: w.step,
+    env,
+    water: w.water,
+    flowers: plants,
+    moth,
+    plumes: w.plumes,
+    fireflies,
+    crawl,
+    walked: w.walked + crawl * (t - w.step / FPS),
+  }
 }
 
 function transition(w, state, p, target = w.target) {
@@ -231,12 +232,99 @@ function transition(w, state, p, target = w.target) {
   w.startReach = p.moth.reach
   w.startSupport = p.moth.support
   w.startTip = p.moth.tip
+  if (state === 'cross' || state === 'search') {
+    w.flight = w.start.clone()
+    w.heading = w.rotation.clone()
+    w.lastTrace = w.step
+    w.velocity.set(0, 0, 0)
+  }
+  if (state === 'probe') {
+    w.learned = target
+    w.perch = w.bias[target] * 0.13 + 0.083 * Math.sin(p.t * 1.71 + w.phaseOffset)
+  }
+  if (state === 'sip') w.visited = target
+  w.casting = false
   w.events.push({ step: w.step, state, target })
 }
 
 export function applyInput(w, input) {
   if (input.type === 'wind') w.gustStep = w.step
   if (input.type === 'light') w.lamp = clamp(input.value)
+}
+
+// Search upwind as long as the antennae agree on a plume. Close to the
+// corolla visual alignment takes over, with the final approach made on foot.
+function steer(w, p) {
+  const { t, env } = p
+  const i = w.target,
+    f = p.flowers[i]
+  const { pos } = contact(f, i)
+  const signal = w.signals[i],
+    bias = w.bias[i]
+  const cross = w.state === 'cross'
+  const phase = w.phaseOffset + 2.48 * t
+  const air = env.air.clone().normalize()
+  const lateral = V(air.z, 0, -air.x).normalize()
+  const goal = pos.clone().add(V(1.52, 0.99, 2.4))
+  const range = w.flight.distanceTo(goal)
+  let yaw,
+    bank,
+    speed,
+    turn = 1
+  if (cross) {
+    // Cast across the downwind side of a visible bloom. The high clearance
+    // over the petals is tied to distance travelled, not a flight timer.
+    const edge = pos.clone().add(V(3.68, 2.86, 5.24))
+    const path = edge.clone().sub(w.start)
+    const length = path.length()
+    const u = clamp(
+      w.flight.clone().sub(w.start).dot(path) / Math.max(1, length * length) +
+        Math.min(1, 2.5 / Math.max(1, length))
+    )
+    const rise = Math.sin(u * Math.PI) * smooth(3, 16, length)
+    const bow = V(1.3, 5, 5.85)
+    // Keep clearance perpendicular to the chord, including after a reversal.
+    bow.addScaledVector(path, -bow.dot(path) / Math.max(1, length * length))
+    goal.copy(w.start).addScaledVector(path, u).addScaledVector(bow, rise)
+    const near = smooth(5, 1.1, edge.distanceTo(w.flight))
+    w.casting = near > 0.1 && signal < 0.12
+    goal.addScaledVector(lateral, near * (1.14 * Math.sin(phase) - bias * 1.45))
+    goal.y += near * 0.68 * Math.cos(phase * 0.6)
+    yaw = landing[i] - 0.25 - 0.91 * rise + near * (bias * 0.39 + 0.11 * Math.sin(phase))
+    bank = 0.27 * rise
+    turn = smooth(0.1, Math.min(4.3, Math.max(1, length * 0.4)), w.flight.distanceTo(w.start))
+    speed = (2.14 + 0.6 * smooth(53, 65, f.age)) * (1 - 0.94 * p.moth.support)
+    if (signal > 0.162 && f.open > 0.83 && range < 5.3) return transition(w, 'search', p)
+  } else {
+    if (signal > 0.11) w.lastTrace = w.step
+    w.casting = w.step - w.lastTrace > 0.33 * FPS
+    const far = smooth(0.28, 2.8, range)
+    const sway = Math.sin(phase) * (0.42 + 0.74 * (1 - smooth(0.1, 0.38, signal)))
+    if (w.casting) {
+      // A broken trail triggers a lateral sweep to recover the filament.
+      goal
+        .copy(pos)
+        .add(V(2.78, 2.55, 4.23))
+        .addScaledVector(lateral, 2.12 * Math.sin(phase * 0.58))
+      goal.addScaledVector(air, 0.7 * env.wind)
+      speed = 1.98
+    } else {
+      goal.y += 0.84 * far + 0.095 * Math.sin(t * 3.5)
+      goal.addScaledVector(lateral, far * sway)
+      goal.addScaledVector(air, -0.95 * far)
+      goal.addScaledVector(V(0, 0, 1).applyQuaternion(w.heading), bias * 2.5 * far)
+      const surge = 0.46 + 0.28 * smooth(0.1, 0.5, signal) + 0.49 * smooth(4.3, 7.25, range)
+      speed = (surge + (i === w.learned ? 0.39 : 0)) * (1 - 0.37 * env.wind)
+    }
+    yaw = landing[i] + 0.23 + far * (0.42 * bias + 0.092 * Math.sin(phase))
+    bank = far * (0.22 * bias + 0.075 * Math.cos(phase))
+    if (!w.casting && range < 0.27 && f.open > 0.93 && signal > 0.102 && env.gust < 0.23)
+      return transition(w, 'probe', p)
+  }
+  const desired = goal.sub(w.flight).multiplyScalar(1.36).clampLength(0, speed)
+  w.velocity.lerp(desired, 0.079)
+  w.flight.addScaledVector(w.velocity, 1 / FPS)
+  w.heading.slerp(poseRotation(yaw, 0.03 + w.velocity.y * 0.068, bank), 0.056 * turn)
 }
 
 export function tick(w) {
@@ -250,39 +338,46 @@ export function tick(w) {
   const dt = (w.step - w.since) / FPS
   const toNectar = moth.tip.distanceTo(f.nectar)
   const toLanding = onMoth(moth, COAT).distanceTo(i ? f.stigma : f.anther)
-  const conflict = env.gust > 0.56 || env.brightness > 0.735
-  // Smell strengthens with the developing corolla. Airflow and light affect approach.
-  p.flowers.forEach((flower, j) => {
-    const scent = smooth(43, 72, flower.age - w.delay) * (0.8 + 0.2 * w.nectar[j])
-    w.signals[j] = scent * (1 - 0.16 * smooth(0.48, 0.735, env.brightness)) * (1 - env.gust * 0.9)
-  })
+  if (w.visited !== -1) carry(w, p)
+  bendPetals(p.flowers[0], p, w.water.drops)
+  bendPetals(p.flowers[1], p)
+  advanceWater(w, p)
+  disperse(w, p)
+  smell(w, p)
+  const conflict = env.lamp >= 0.8 || (env.gust > 0.56 && w.state !== 'search')
   if (conflict && ['search', 'probe', 'sip', 'cross'].includes(w.state)) {
     if (w.state === 'sip' && i === 1) transition(w, 'leave', p)
-    else transition(w, 'withdraw', p, w.pollen[0].place === 'coat' ? 1 : i)
+    else {
+      const loaded = w.pollen.some((g) => g.place === 'coat')
+      if (!loaded && i === 0) w.visited = -1
+      transition(w, 'withdraw', p, loaded ? 1 : i)
+    }
     return
   }
   switch (w.state) {
     case 'withdraw':
-      if (dt >= 3.8) transition(w, 'patrol', p)
+      if (dt >= 3.8 && (i === 0 || !conflict)) transition(w, i === 1 ? 'cross' : 'patrol', p)
       break
-    case 'patrol':
-      if (w.signals[i] > 0.83 && !conflict) transition(w, 'search', p)
+    case 'patrol': {
+      if (conflict) break
+      // Pick up a plume locally, with open, unvisited flowers preferred.
+      const score = w.signals.map((s, j) => (j === w.visited ? 0 : s * p.flowers[j].open * w.nectar[j]))
+      const best = score[1] > score[0] ? 1 : 0
+      if (score[best] > (best === w.learned ? 0.12 : 0.417) + env.lamp * 0.08) transition(w, 'search', p, best)
       break
+    }
     case 'search':
-      if (dt >= 6.5 && toLanding < 3.4 && f.open > 0.93) transition(w, 'probe', p)
+    case 'cross':
+      steer(w, p)
       break
     case 'probe':
       if (moth.reach > 0.99 && toNectar < 0.03 && toLanding < 0.001) {
-        const from = i ? 'coat' : 'anther'
-        const to = i ? 'stigma' : 'coat'
-        for (const g of w.pollen) {
-          if (g.place === from && g.id <= (i ? 12 : 19)) g.place = to
-        }
         transition(w, 'sip', p)
       }
       break
     case 'sip':
-      if (toNectar < 0.03 && toLanding < 0.001) {
+      if (toNectar < 0.03 && toLanding < 0.09) {
+        brush(w, p)
         const amount = Math.min(w.nectar[i], 0.11 / FPS)
         w.nectar[i] -= amount
         w.consumed += amount
@@ -292,21 +387,30 @@ export function tick(w) {
         else transition(w, 'leave', p)
       }
       break
-    case 'cross':
-      if (dt >= 11 && w.signals[1] > 0.65) transition(w, 'search', p)
-      break
     case 'leave':
       if (dt >= 3.8) transition(w, 'rest', p)
       break
   }
 }
 
-// Interactive seeking replays just the fixed-step model, including interventions at their steps.
+// Keep scrubbing responsive near the end of the night. A checkpoint is taken
+// before the inputs of its step. It never includes a camera or render geometry.
+const interval = 5 * FPS
+function copyState(value) {
+  if (value === null || typeof value !== 'object') return value
+  if (value.isVector3 || value.isQuaternion) return value.clone()
+  if (Array.isArray(value)) return value.map(copyState)
+  const copy = {}
+  for (const key in value) copy[key] = copyState(value[key])
+  return copy
+}
+
 export class Night {
   constructor(seed = DEFAULT_SEED) {
     this.seed = seed
     this.world = createWorld(seed)
     this.inputs = []
+    this.checkpoints = []
     this.cursor = 0
   }
   act(type, value) {
@@ -314,20 +418,24 @@ export class Night {
     const last = this.inputs[this.cursor - 1]
     if (last?.step === step && last.type === type) this.cursor--
     this.inputs.length = this.cursor
+    this.checkpoints.length = Math.min(this.checkpoints.length, Math.floor(step / interval))
     this.inputs.push({ step, type, value })
     applyInput(this.world, this.inputs[this.cursor++])
   }
   seek(step) {
     const end = clamp(Math.round(step), 0, END * FPS)
-    if (end < this.world.step) {
-      this.world = createWorld(this.seed)
-      this.cursor = 0
+    const at = Math.min(this.checkpoints.length, Math.floor(end / interval))
+    const saved = this.checkpoints[at - 1]
+    if (end < this.world.step || (saved && saved.world.step > this.world.step)) {
+      this.world = saved ? copyState(saved.world) : createWorld(this.seed)
+      this.cursor = saved?.cursor ?? 0
     }
     while (this.world.step <= end) {
-      while (this.inputs[this.cursor]?.step === this.world.step)
-        applyInput(this.world, this.inputs[this.cursor++])
+      while (this.inputs[this.cursor]?.step === this.world.step) applyInput(this.world, this.inputs[this.cursor++])
       if (this.world.step === end) break
       tick(this.world)
+      if (this.world.step === (this.checkpoints.length + 1) * interval)
+        this.checkpoints.push({ world: copyState(this.world), cursor: this.cursor })
     }
     return this.world
   }

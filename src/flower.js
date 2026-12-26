@@ -1,6 +1,7 @@
 import * as T from 'three'
 import {
   ANTHER,
+  LOBE,
   ANTHER_OFFSET,
   STIGMA,
   STIGMA_OFFSET,
@@ -10,90 +11,64 @@ import {
   smooth,
   mix,
   random,
-  clamp,
 } from './simulation.js'
 import { tube, combine, instance, instances, mesh, ellipsoid } from './geometry.js'
+import { layout, waterPetal, sections, fold, vertex, trace, ROWS, COLS } from './petals.js'
 
-// From outer sepals to inner petals. Each row grows along its bent centreline.
-const layers = [
-  // count, length, half width, basal angle, fan, tip curl, first and last opening time
-  [13, 14.1, 0.62, 1.12, 0.79, 0.52, 6, 44],
-  [11, 12.3, 1.58, 0.82, 0.79, 0.74, 13, 51],
-  [9, 11.3, 2.08, 0.62, 0.74, 0.68, 19, 58],
-  [8, 9.75, 1.94, 0.56, 0.745, 0.61, 25, 65],
-]
 const color = (v) => new T.Color(v)
 const { sin, cos, PI } = Math
 
-function corolla(parent, silk, rng, second) {
-  const rows = second ? 32 : 43,
-    cols = second ? 14 : 20
-  const count = layers.reduce((n, a) => n + a[0], 0) * (rows + 1) * (cols + 1)
+function corolla(parent, silk, rng, second, dew) {
+  const petals = layout(rng)
+  const rows = second ? 32 : ROWS,
+    cols = second ? 14 : COLS
+  const count = petals.length * (rows + 1) * (cols + 1)
   const geometry = new T.BufferGeometry()
   const positions = new Float32Array(count * 3)
   const uv = new Float32Array(count * 2)
   const colors = new Float32Array(count * 3)
-  const indices = [],
-    petals = []
+  const indices = []
+  const tissue = new Float32Array(count * 2)
   const striae = new Float32Array(count),
     transverse = new Float32Array(count)
   let k = 0
-  for (let j = 0; j < layers.length; j++) {
-    const [n, L, W, a0, fan, curl, start, end] = layers[j]
-    const offset = rng() * TAU
-    for (let i = 0; i < n; i++) {
-      const a = offset + ((i + 0.24 * (rng() - 0.5)) * TAU) / n
-      const phase = rng() * TAU
-      const len = L * (0.9 + 0.18 * rng())
-      const width = W * (0.89 + 0.22 * rng())
-      const inclination = a0 + (rng() - 0.5) * 0.26 + 0.035 * sin(a)
-      const spread = fan + (rng() - 0.5) * 0.23
-      const recurved = curl * (0.44 + rng() * 1.26)
-      const twist = 0.76 * (rng() - 0.5)
-      const lag = (rng() - 0.5) * 6
-      const petal = { a, j, len, width, phase, twist, start: start + lag, end: end + lag, lines: [] }
-      petals.push(petal)
-      const sepal = j === 0
-      const base = color(sepal ? 0x746236 : 0xbca369)
-      const middle = color(sepal ? 0xde744b : j === 1 ? 0xf2ede4 : 0xfff8e4)
-      const tip = color(sepal ? 0xf5b191 : 0xfdfcff)
-      if (sepal) middle.lerp(color(0x99302f), rng() * 0.7)
-      for (let r = 0; r <= rows; r++) {
-        const v = r / rows
-        const s = Math.max(0.001, sin(PI * v))
-        const half = s ** (sepal ? 0.72 : 0.66 + v * 0.16) * (0.81 + 0.36 * v) * width
-        const openAngle =
-          inclination + spread * (1 - (1 - v) ** 2) + recurved * v ** 5 + 0.052 * sin(v * 10 + phase)
-        const budAngle = (0.74 - 0.085 * j) * cos(PI * v) - 0.098 - (3 - j) * 0.019
-        const line = { v, k, openAngle, budAngle, half, sweep: 0.105 * sin(phase + v * 3.7) * v }
-        petal.lines.push(line)
-        for (let c = 0; c <= cols; c++, k++) {
-          const u = c / cols,
-            x = u * 2 - 1,
-            edge = Math.abs(x)
-          const wave = 0.047 * sin(19 * v + 4 * x + phase) + 0.025 * sin(33 * v + x * 6 + phase)
-          const ripple = 0.017 * sin(x * 18 + 4 * v + phase) + 0.026 * sin(x * 10 + phase + v)
-          transverse[k] = half * x * (1 + wave * edge * v)
-          striae[k] =
-            half * (0.175 * x * x + twist * v * x + ripple + wave * edge ** 3) + 0.014 * sin(x * PI * 8)
-          uv[k * 2] = 0.5 + 0.475 * x * (0.55 + 0.45 * s) + 0.017 * sin(phase)
-          uv[k * 2 + 1] = v
-          const col = base
-            .clone()
-            .lerp(middle, smooth(0, 0.41, v))
-            .lerp(tip, smooth(0.37, 0.95, v))
-          if (sepal) col.lerp(color(0xffd9af), edge ** 3 * 0.46)
-          else col.lerp(color(0xfff9f3), edge ** 4 * 0.55)
-          col.multiplyScalar(mix(0.38, 1.16, smooth(0.01, 0.52, v)) * (1 - 0.055 * cos(5 * x + phase) * s))
-          col.toArray(colors, k * 3)
-          if (c < cols && r < rows) {
-            const next = k + cols + 1
-            indices.push(k, next, k + 1, next, next + 1, k + 1)
-          }
+  for (const petal of petals) {
+    const { j, phase, tint } = petal
+    petal.lines = sections(petal, rows)
+    const sepal = j === 0
+    const base = color(sepal ? 0x746236 : 0xbca369)
+    const middle = color(sepal ? 0xde744b : j === 1 ? 0xf2ede4 : 0xfff8e4)
+    const tip = color(sepal ? 0xf5b191 : 0xfdfcff)
+    if (sepal) middle.lerp(color(0x99302f), tint)
+    for (const line of petal.lines) {
+      const { v, s } = line
+      line.k = k
+      for (let c = 0; c <= cols; c++, k++) {
+        const u = c / cols,
+          x = u * 2 - 1,
+          edge = Math.abs(x)
+        const { across, height } = fold(petal, line, x)
+        transverse[k] = across
+        striae[k] = height
+        tissue[2 * k] = edge ** 3 + (1 - edge ** 3) * smooth(0.81, 1, v)
+        uv[k * 2] = 0.5 + 0.475 * x * (0.55 + 0.45 * s) + 0.017 * sin(phase)
+        uv[k * 2 + 1] = v
+        const col = base
+          .clone()
+          .lerp(middle, smooth(0, 0.41, v))
+          .lerp(tip, smooth(0.37, 0.95, v))
+        if (sepal) col.lerp(color(0xffd9af), edge ** 3 * 0.46)
+        else col.lerp(color(0xfff9f3), edge ** 4 * 0.55)
+        col.multiplyScalar(mix(0.38, 1.16, smooth(0.01, 0.52, v)) * (1 - 0.055 * cos(5 * x + phase) * s))
+        col.toArray(colors, k * 3)
+        if (c < cols && v < 1) {
+          const next = k + cols + 1
+          indices.push(k, next, k + 1, next, next + 1, k + 1)
         }
       }
     }
   }
+  geometry.setAttribute('tissue', new T.BufferAttribute(tissue, 2).setUsage(T.DynamicDrawUsage))
   geometry.setAttribute('position', new T.BufferAttribute(positions, 3).setUsage(T.DynamicDrawUsage))
   geometry.setAttribute('color', new T.BufferAttribute(colors, 3))
   geometry.setAttribute('uv', new T.BufferAttribute(uv, 2))
@@ -113,68 +88,56 @@ function corolla(parent, silk, rng, second) {
   const glow = { value: 0.32 }
   material.onBeforeCompile = (shader) => {
     shader.uniforms.filmLight = glow
+    shader.vertexShader =
+      'attribute vec2 tissue; varying vec2 vTissue;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vTissue = tissue;')
     shader.fragmentShader =
-      'uniform float filmLight;\n' +
+      'uniform float filmLight; varying vec2 vTissue;\n' +
       shader.fragmentShader.replace(
         '#include <opaque_fragment>',
         /* glsl */ `
       // Thin-tissue transmission. The backlit edge glows more than the fleshy base.
-      vec3 toMoon = normalize(mat3(viewMatrix) * vec3(-.51, .82, -.51));
+      vec3 toMoon = normalize(mat3(viewMatrix) * vec3(.39, .51, -.77));
       float edge = pow(1.0 - abs(dot(normal, normalize(vViewPosition))), 2.3);
       float scatter = pow(max(0., dot(-normal, toMoon)), 1.8);
       float thickness = smoothstep(0.05, .9, vMapUv.y) * .72 + .28;
-      vec3 backlight = vec3(.64,.88,1.22) * (scatter * .84 + edge * .63 + .24);
-      outgoingLight += diffuseColor.rgb * filmLight * thickness * backlight;
+      float lip = smoothstep(.33, 1., vTissue.x);
+      float occluded = vTissue.y * (.28 + .72 * vTissue.x);
+      float key = smoothstep(.03,.85,dot(reflectedLight.directDiffuse,vec3(.23,.66,.11)));
+      // Adjacent layers filter the light. Thin margins have a narrow cool rim.
+      outgoingLight *= mix(.89,1.,key) * (1. - .28*occluded);
+      vec3 backlight = vec3(.64,.88,1.22) * (scatter * .83 + edge * .55 + .18 + .37*lip);
+      outgoingLight += diffuseColor.rgb * filmLight * thickness * backlight * (1.-.66*occluded);
+      outgoingLight += vec3(.64,.89,1.) * (.085 + .14*scatter) * pow(vTissue.x, 6.) * thickness;
       outgoingLight *= vec3(1.14,1.18,1.24);
       outgoingLight += filmLight * 1.24 * vec3(1.,.65,.185) * diffuseColor.rgb * (1.-smoothstep(.0,.48,vMapUv.y));
-      diffuseColor.a = 1. - (.047+.102*scatter) * thickness * (1.-edge);
+      diffuseColor.a = 1. - (.042+.096*scatter+.093*lip) * thickness * (1.-edge) * (1.-occluded);
       #include <opaque_fragment>
     `
       )
+    dew.shade(shader)
   }
   const model = mesh(parent, geometry, material)
-  let lastAge = -1e5,
-    lastWind = 10
-  function grow(age, env) {
+  let lastCanopy, lastRevision
+  const point = V()
+  function grow(f, env) {
     glow.value = 0.31 + 0.47 * env.brightness
-    const now = clamp(age, -3, 69)
-    if (now === lastAge && lastWind === env.wind) return false
-    lastAge = now
-    lastWind = env.wind
-    const swelling = smooth(-3, 27, now)
-    for (const p of petals) {
-      let r = 1.17 - 0.177 * p.j,
-        z = -0.88 + p.j * 0.27
-      const open = smooth(p.start, p.end, now)
-      const growth = (0.72 + 0.128 * swelling + 0.152 * open) * p.len
-      const size = growth / rows
-      const curve = 0.13 * env.wind * sin(p.a + 0.4)
-      for (const l of p.lines) {
-        const v = l.v
-        // The outer tip unfurls after the base. Integrating the tangent keeps the petal continuous.
-        const loosen = smooth(p.start - 4 + 7 * v, p.end - 3.5 + 5 * v, now)
-        const bend = mix(l.budAngle * (0.75 + 0.25 * swelling), l.openAngle + curve * v, loosen)
-        const sd = sin(bend),
-          cd = cos(bend)
-        if (v > 0) {
-          r += size * sd
-          z += size * cd
-        }
-        const angle = p.a + l.sweep + (1 - open) * v * 0.21
-        const ca = cos(angle),
-          sa = sin(angle)
-        const width = mix(Math.min(1.27, (0.15 + 0.44 * Math.max(0, r)) / (l.half + 0.04)), 1, open)
-        const taper = (1 - loosen) * v ** 5 * 0.27
+    const { canopy, age } = f
+    if (canopy === lastCanopy && lastRevision === canopy.revision) return false
+    lastCanopy = canopy
+    lastRevision = canopy.revision
+    for (let i = 0; i < petals.length; i++) {
+      const p = petals[i],
+        { flex, pressure } = canopy.petals[i]
+      trace(p, age, flex, p.lines, (_, l, row) => {
+        const pressed = l.s * pressure
         for (let k = l.k; k <= l.k + cols; k++) {
-          const w = transverse[k] * width
-          const cupping = striae[k] * width + (1 - open) * w * w * 0.14
-          const radius = Math.max(0.025, r - cd * cupping + taper)
-          positions[k * 3] = radius * ca - w * sa
-          positions[k * 3 + 1] = radius * sa + w * ca
-          positions[k * 3 + 2] = z + sd * cupping - open * 0.3 * v * v
+          vertex(row, transverse[k], striae[k], point).toArray(positions, k * 3)
+          tissue[2 * k + 1] = pressed
         }
-      }
+      })
     }
+    geometry.attributes.tissue.needsUpdate = true
     geometry.attributes.position.needsUpdate = true
     geometry.computeVertexNormals()
     return true
@@ -183,12 +146,12 @@ function corolla(parent, silk, rng, second) {
     const line = petals[petal].lines[Math.round(rows * v)]
     const k = line.k + Math.round(cols * u)
     normal.fromBufferAttribute(geometry.attributes.normal, k)
-    if (petal < layers[0][0]) normal.negate()
+    if (!petals[petal].j) normal.negate()
     return V()
       .fromArray(positions, k * 3)
       .addScaledVector(normal, radius * 0.49)
   }
-  return { grow, at, model }
+  return { grow, at, model, groove: waterPetal(petals) }
 }
 
 const ivory = new T.MeshStandardMaterial({ color: 0xffdf8d, roughness: 0.55, emissive: 0x45230a })
@@ -242,7 +205,13 @@ function stamens(core, rng, second, pollen, silk) {
   antherShape.computeVertexNormals()
   const anthers = instances(core, yellow, count, antherShape)
   const dustCount = second ? 10 : 17
-  const dust = instances(core, gold, count * dustCount, new T.IcosahedronGeometry(1, 1), false)
+  const dust = instances(
+    core,
+    gold,
+    (second ? count : count - 1) * dustCount,
+    new T.IcosahedronGeometry(1, 1),
+    false
+  )
   const up = V(0, 1, 0)
   for (let i = 0; i < count; i++) {
     const a = (i * 2.399963 + rng() * 0.13) % TAU
@@ -276,7 +245,9 @@ function stamens(core, rng, second, pollen, silk) {
       const p = V(cos(a) * w, y * length, sin(a) * w)
         .applyQuaternion(q)
         .add(tip)
-      instance(dust, i * dustCount + j, p, 0.009 + 0.012 * rng())
+      const size = 0.009 + 0.012 * rng()
+      // The donor anther carries only the simulated patch.
+      if (i || second) instance(dust, (second ? i : i - 1) * dustCount + j, p, size)
     }
   }
   combine(core, filaments, ivory)
@@ -298,13 +269,18 @@ function stamens(core, rng, second, pollen, silk) {
       const u = fine(),
         angle = TAU * fine()
       const radial = V(cos(angle), sin(angle), cos(angle * 4)).normalize()
+      const bristle =
+        !i && second
+          ? radial.clone().multiply(LOBE).addScaledVector(radial, 0.012)
+          : radial.clone().multiplyScalar(0.071)
       const pos = end
         .clone()
         .lerp(middle, u * 0.52)
-        .addScaledVector(radial, 0.071)
+        .add(bristle)
       instance(hairs, 76 * i + j, pos, 0.005, 0.011 + 0.012 * fine(), 0.005, radial)
     }
-    instance(ends, i, end, 0.072, 0.1, 0.073, V(cos(a), sin(a), 0))
+    if (!i && second) instance(ends, i, end, LOBE.x, LOBE.y, LOBE.z)
+    else instance(ends, i, end, 0.072, 0.1, 0.073, V(cos(a), sin(a), 0))
   }
   combine(core, lobes, stigmaMaterial)
   ellipsoid(core, ivory, V(0, 0, -0.04), V(1, 1, 0.35))
@@ -329,10 +305,10 @@ export function createFlower(scene, maps, second, seed, dew) {
   scene.add(group)
   group.userData.subject = second ? 'second' : 'first'
   core.userData.subject = second ? 'secondCore' : 'core'
-  const petals = corolla(group, maps.silk, rng, second)
+  const petals = corolla(group, maps.silk, rng, second, dew)
   const { tips, dust, hairs, bead } = stamens(core, rng, second, maps.pollen, maps.silk)
   const drops = []
-  for (let i = 0; i < layers[0][0]; i++) {
+  for (let i = 0; i < 13; i++) {
     const v = 0.28 + 0.51 * rng()
     drops.push({ id: dew.reserve(), petal: i, u: 0.39 + 0.21 * rng(), v, r: 0.09 + 0.062 * rng() })
     drops.push({ id: dew.reserve(), petal: i, u: 0.62, v: v + 0.057, r: 0.042 + 0.027 * rng() })
@@ -342,6 +318,8 @@ export function createFlower(scene, maps, second, seed, dew) {
     const petal = 13 + Math.floor(27 * rng()),
       u = 0.04 + 0.92 * rng(),
       v = 0.42 + 0.51 * rng()
+    // Keep the rolling pair's strip clear of decorative, pinned droplets.
+    if (!second && petal === petals.groove && Math.abs(u - 0.5) * 2.7 * sin(PI * v) ** 0.74 < r + 0.33) continue
     if (drops.some((d) => d.petal === petal && Math.hypot(2.5 * (d.u - u), 9 * (d.v - v)) < r + d.r + 0.12))
       continue
     drops.push({ id: dew.reserve(), r, petal, u, v })
@@ -353,7 +331,7 @@ export function createFlower(scene, maps, second, seed, dew) {
     group.scale.setScalar(f.scale)
     core.scale.setScalar(f.core)
     bead.scale.set(f.bead * 1.26, f.bead * 1.21, f.bead)
-    const changed = petals.grow(f.age, env)
+    const changed = petals.grow(f, env)
     for (const drop of drops) {
       if (changed) {
         drop.local = petals.at(drop.petal, drop.u, drop.v, drop.r, normal)

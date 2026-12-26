@@ -1,11 +1,10 @@
 import * as T from 'three'
+import { fiberHeight, fibers } from './pollen.js'
 import {
-  ANTHER_OFFSET,
-  STIGMA_OFFSET,
   FPS,
   clamp,
+  pollenPoint,
   contact,
-  COAT,
   GRAINS,
   inFlower,
   mix,
@@ -15,7 +14,9 @@ import {
   smooth,
   TAU,
   V,
+  wingPhase,
 } from './simulation.js'
+import { antenna, root, tip } from './scent.js'
 import { combine, dynamicTube, ellipsoid, instance, instances, mesh, surface, tube } from './geometry.js'
 
 const { sin, cos, PI, abs, sqrt } = Math
@@ -146,13 +147,22 @@ function velvet(parent, rng, fur) {
     for (let k = 0; k < nScales; k++) {
       const a = rng() * TAU
       const { p, n, col } = section(i, rng() * 1.997 - 0.998, a)
-      const size = (0.051 + 0.097 * rng()) * (i === 1 ? 1.16 : i === 2 ? 0.78 : 0.8)
+      const length = rng()
+      const size = (0.051 + 0.097 * length) * (i === 1 ? 1.16 : i === 2 ? 0.78 : 0.8)
+      // The ventral scales share their density and envelope with the contact model.
+      const chest = i === 1 ? smooth(-0.39, -0.61, p.y) : 0
+      const density = chest ? fibers(p) : 0
       const dir = V(0.92, 0.32 * (rng() - 0.5), 0.33 * (rng() - 0.5))
         .addScaledVector(n, 0.69)
         .normalize()
-      const lateral = V(0, sin(a), -cos(a)).multiplyScalar(0.0016 + 0.0039 * rng())
+      const reach = fiberHeight(density) * (0.29 + 0.71 * length)
+      // Swept scales lie flatter than the longest free tips.
+      const scale = mix(size, Math.min(size, reach / Math.max(0.66, dir.dot(n))), chest)
+      const lateral = V(0, sin(a), -cos(a)).multiplyScalar(
+        (0.0016 + 0.0039 * rng()) * (1 - chest * (1 - density) * 0.48)
+      )
       col.multiplyScalar(0.39 + 1.76 * rng())
-      const end = p.clone().addScaledVector(dir, size)
+      const end = p.clone().addScaledVector(dir, scale)
       p.addScaledVector(n, -0.004)
       const left = p.clone().add(lateral),
         right = p.clone().sub(lateral)
@@ -213,16 +223,17 @@ function wings(group, atlas) {
     }
   }
   return (t, moth, env) => {
-    const phase = (t * 2.36 + 0.08 * sin(t * 4.24)) * TAU
+    const phase = wingPhase(t)
     for (const { pivot, sign, fore } of frames) {
       const k = moth.support
       const stroke = sin(phase + (fore ? 0.08 : -0.12) + sign * 0.09)
-      const angle = mix(0.89 + 0.525 * stroke, 0.91 + 0.088 * stroke, k)
+      const banking = moth.bank * sign * (1 - k)
+      const angle = mix(0.89 + (0.525 + banking * 0.16) * stroke, 0.91 + 0.088 * stroke, k)
       const sweep = mix(0.34 + 0.12 * cos(phase), 0.39, k)
       pivot.rotation.order = 'YXZ'
       pivot.rotation.set(
         -sign * (angle + (fore ? 0.024 : -0.027) + env.wind * 0.061 * sign),
-        sign * sweep,
+        sign * (sweep - banking * 0.24),
         0.08 * cos(phase) * (1 - k)
       )
     }
@@ -233,20 +244,23 @@ function feelers(group) {
   const antennae = []
   const palps = []
   for (const s of [-1, 1]) {
+    const pivot = new T.Group()
+    pivot.position.copy(root(s))
+    group.add(pivot)
     const points = [
-      V(-1.3, 0.29, 0.19 * s),
+      root(s),
       V(-1.74, 0.7, 0.37 * s),
       V(-2.39, 1.06, 0.74 * s),
       V(-2.91, 1.18, 1.05 * s),
-      V(-3.17, 1.07, 1.195 * s),
-    ]
+      tip(s),
+    ].map((point) => point.sub(pivot.position))
     const axis = new T.CatmullRomCurve3(points)
-    antennae.push(tube(points, (u) => 0.014 + 0.027 * sin(u * PI), 29, 7))
+    const stem = [tube(points, (u) => 0.014 + 0.027 * sin(u * PI), 29, 7)]
     for (let i = 1; i < 31; i++) {
       const u = i / 32,
         center = axis.getPoint(u)
       const tip = center.clone().add(V(0.042, 0.049, 0.103 * s).multiplyScalar(sin(u * PI)))
-      antennae.push(tube([center, tip], 0.005, 2, 3))
+      stem.push(tube([center, tip], 0.005, 2, 3))
     }
     palps.push(
       tube(
@@ -256,10 +270,17 @@ function feelers(group) {
         7
       )
     )
-    ellipsoid(group, beige, points[4], V(0.057, 0.025, 0.03))
+    combine(pivot, stem, umber, false)
+    antennae.push({ pivot, s })
+    ellipsoid(pivot, beige, points[4], V(0.057, 0.025, 0.03))
   }
-  combine(group, antennae, umber, false)
   combine(group, palps, beige)
+  return (t, support) => {
+    for (const { pivot, s } of antennae) {
+      const { yaw, pitch } = antenna(t, s, support)
+      pivot.rotation.set(0, yaw, pitch, 'YXZ')
+    }
+  }
 }
 
 function legs(group, flowers) {
@@ -268,7 +289,7 @@ function legs(group, flowers) {
     for (let j = 0; j < 3; j++) {
       const root = V(-0.59 + j * 0.42, -0.29, 0.29 * s)
       const knee = V(-0.97 + j * 0.92 + (j === 1 ? 0.16 : 0), -0.69, 0.69 * s)
-      const flying = j === 0 ? V(-0.62, -0.77, 0.5 * s) : V(-0.57 + j * 1.095, -1.23 + 0.14 * j, 0.67 * s)
+      const flying = j === 0 ? V(-0.95, -0.84, 0.5 * s) : V(-0.57 + j * 1.095, -1.23 + 0.14 * j, 0.67 * s)
       const ankle = V(-1.23 + 1.16 * j, -1.43 + 0.09 * j, 0.87 * s)
       const update = dynamicTube(
         group,
@@ -330,7 +351,7 @@ export function createMoth(scene, maps, seed, flowers) {
   scene.add(group)
   velvet(group, random(seed + 49), maps.fur)
   eyes(group)
-  feelers(group)
+  const sweep = feelers(group)
   const flap = wings(group, maps.wings)
   const grip = legs(group, flowers)
   const proboscis = dynamicTube(group, 64, (u) => 0.036 - 0.016 * u, chitin, 8)
@@ -359,6 +380,7 @@ export function createMoth(scene, maps, seed, flowers) {
           .add(bend)
       })
       proboscis(path)
+      sweep(p.t, m.support)
       flap(p.t, m, p.env)
       grip(p, m.supportTarget ?? w.target)
     },
@@ -372,8 +394,30 @@ export function createPollen(scene, seed) {
   scene.add(group)
   group.userData.subject = 'pollen'
   const granular = new T.MeshStandardMaterial({ color: 0xffb126, emissive: 0x793800, roughness: 0.58 })
-  const others = instances(group, granular, GRAINS - 1, new T.IcosahedronGeometry(1, 2), false)
+  const others = instances(group, granular, GRAINS - 1, new T.IcosahedronGeometry(1, 5), false)
   others.frustumCulled = false
+  const rind = others.geometry.attributes.position
+  const flecks = []
+  for (let i = 0; i < rind.count; i++) {
+    const x = rind.getX(i),
+      y = rind.getY(i),
+      z = rind.getZ(i)
+    const ridge = Math.sin(14 * y + 3 * z) * Math.cos(19 * x - 4 * z)
+    const spine = Math.max(0, Math.sin(26 * y + x) * Math.cos(23 * x - 9 * z)) ** 5
+    const relief = 0.982 + 0.055 * ridge + 0.133 * spine
+    rind.setXYZ(i, x * relief, y * relief, z * relief)
+    flecks.push(1 + 0.18 * ridge, 0.92 + 0.42 * ridge + spine, 0.68 + 0.27 * ridge + spine)
+  }
+  others.geometry.setAttribute('color', new T.Float32BufferAttribute(flecks, 3))
+  granular.vertexColors = true
+  for (let i = 0; i < others.count; i++) {
+    others.setColorAt(
+      i,
+      shade(0xffdcaa)
+        .lerp(shade(0xfffbe2), rng())
+        .multiplyScalar(0.76 + rng() * 0.84)
+    )
+  }
   const grain = new T.Group()
   group.add(grain)
   const shell = new T.IcosahedronGeometry(1, 15)
@@ -411,48 +455,30 @@ export function createPollen(scene, seed) {
     const n = V(cos(a) * b, y, sin(a) * b)
     instance(spines, i, n.clone().multiplyScalar(1.042), 1, 0.56 + rng() * 0.58, 1, n)
   }
-  grain.scale.setScalar(0.046)
-  const locations = Array.from({ length: GRAINS }, (_, i) => {
-    const a = i * 2.39996,
-      d = 0.066 + 0.126 * sqrt(i / GRAINS)
-    const x = cos(a) * d
-    const phi = 0.62 + 0.9 * sin(a),
-      span = 0.109 * sqrt(1 - (x / 0.253) ** 2)
-    // The two contact surfaces face each other. Reverse the spiral and turn
-    // it into the thorax's local frame so neighbours stay on the same side.
-    const angle = -a - (5 * PI) / 12
-    const cx = COAT.x + d * cos(angle),
-      cz = COAT.z + 0.9 * d * sin(angle)
-    return {
-      anther: V(x, span * sin(phi), span * cos(phi) - 0.22 * x).sub(ANTHER_OFFSET),
-      coat: V(cx, -0.72 * sqrt(1 - (cx / 0.952) ** 2 - (cz / 0.705) ** 2) - 0.05, cz).sub(COAT),
-      stigma: V(0.099 * cos(a), 0.075 * sin(a), 0.015 * sin(3 * a)).sub(STIGMA_OFFSET),
-      radius: 0.008 + 0.011 * rng(),
+  const axis = V(1, 0, 0)
+  const rot = new T.Quaternion()
+  const host = (p, g) =>
+    g.rotation ?? (g.place === 'anther' ? p.flowers[0].q : g.place === 'stigma' ? p.flowers[1].q : p.moth.q)
+  const order = (others.userData.grainIndices = [])
+  return (p, w, selected = 0) => {
+    group.userData.activeGrain = selected
+    const marked = w.pollen[selected]
+    grain.position.copy(pollenPoint(p, marked))
+    grain.scale.setScalar(marked.radius)
+    grain.quaternion.copy(host(p, marked))
+    const movedAt = marked.deposited ?? marked.picked
+    if (movedAt !== null) {
+      const from = marked.deposited !== null ? p.moth.q : p.flowers[0].q
+      grain.quaternion.slerp(from, 1 - smooth(0, 0.21, p.t - movedAt / FPS))
     }
-  })
-  return (p, w) => {
-    const origins = {
-      anther: [p.flowers[0].anther, p.flowers[0].q, p.flowers[0].scale * p.flowers[0].core],
-      coat: [onMoth(p.moth, COAT), p.moth.q, 1],
-      stigma: [p.flowers[1].stigma, p.flowers[1].q, p.flowers[1].scale * p.flowers[1].core],
-    }
-    const [origin, rotation] = origins[w.pollen[0].place]
-    grain.position.copy(origin)
-    grain.quaternion.copy(rotation)
-    const moved = w.state === 'sip' ? smooth(0, 0.24, p.t - w.since / FPS) : 1
-    const site = w.target ? 'coat' : 'anther'
-    if (moved < 1) grain.quaternion.slerp(origins[site][1], 1 - moved)
-    for (let i = 1; i < GRAINS; i++) {
-      const place = w.pollen[i].place
-      const offset = locations[i][place],
-        radius = locations[i].radius
-      const [point, q, scale] = origins[place]
-      const pos = offset.clone().multiplyScalar(scale).applyQuaternion(q).add(point)
-      if (moved < 1 && place === w.pollen[0].place) {
-        const [source, orientation] = origins[site]
-        pos.lerp(locations[i][site].clone().applyQuaternion(orientation).add(source), 1 - moved)
-      }
-      instance(others, i - 1, pos, radius)
+    grain.rotateX(marked.spin)
+    let k = 0
+    for (let i = 0; i < w.pollen.length; i++) {
+      if (i === selected) continue
+      order[k] = i
+      const g = w.pollen[i]
+      rot.setFromAxisAngle(axis, g.spin + i * 2.41).premultiply(host(p, g))
+      instance(others, k++, pollenPoint(p, g), g.radius, g.radius, g.radius, rot)
     }
     others.boundingSphere = null
     others.instanceMatrix.needsUpdate = true

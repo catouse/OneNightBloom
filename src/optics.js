@@ -99,11 +99,14 @@ function dewPass(garden) {
     uniforms: { previous: { value: null }, garden: { value: garden } },
     vertexShader: /* glsl */ `
       varying vec3 axis, offset, ray;
-      varying float radius;
+      varying float radius, shape, flying;
       void main() {
-        axis = normalize(normalMatrix * instanceMatrix[1].xyz);
         radius = length(instanceMatrix[0].xyz);
-        offset = position * 1.35;
+        if (radius <= 0.) { gl_Position=vec4(2.,2.,2.,1.); return; }
+        axis = normalize(normalMatrix * instanceMatrix[1].xyz);
+        shape = length(instanceMatrix[1].xyz) / radius;
+        flying = step(1.5, length(instanceMatrix[2].xyz) / radius);
+        offset = position * 1.46;
         ray = (modelViewMatrix * instanceMatrix[3]).xyz + radius * offset;
         gl_Position = projectionMatrix * vec4(ray,1.);
       }
@@ -112,10 +115,10 @@ function dewPass(garden) {
       uniform sampler2D previous, garden;
       uniform mat4 projectionMatrix;
       varying vec3 axis, offset, ray;
-      varying float radius;
+      varying float radius, shape, flying;
       void main() {
         vec3 D=normalize(ray);
-        const float s=1./(.83*.83)-1.;
+        float s=1./(shape*shape)-1.;
         float u=dot(D,axis), v=dot(offset,axis);
         float a=1.+s*u*u, b=dot(offset,D)+s*u*v, c=dot(offset,offset)+s*v*v-1.;
         float det=b*b-a*c;
@@ -132,7 +135,14 @@ function dewPass(garden) {
         // Refract the ray into water, then reproject its hit on the supporting leaf.
         vec3 inside=refract(D,N,1./1.333);
         float depth=clamp((dot(p,axis)+.43)/max(.18,-dot(inside,axis)),0.,2.2);
-        vec4 hit=projectionMatrix*vec4(surface+inside*depth*radius,1.);
+        vec3 through = surface + inside * depth * radius;
+        if (flying > .5) {
+          // A falling bead has two air/water interfaces and inverts the garden.
+          vec3 farSide = p - 2.*dot(p,inside)*inside;
+          vec3 exitRay = refract(inside, -normalize(farSide), 1.333);
+          through = surface + radius * (farSide - p + exitRay*4.);
+        }
+        vec4 hit=projectionMatrix*vec4(through,1.);
         vec3 base=texture2D(previous,.5+.5*hit.xy/hit.w).rgb;
         vec3 reflection=reflect(D,N)*mat3(viewMatrix);
         vec3 canopy=texture2D(garden,.5+reflection.xy*vec2(-.47,.48)).rgb;
@@ -143,19 +153,57 @@ function dewPass(garden) {
         float caustic=pow(max(0.,dot(N,normalize(vec3(.38,-.76,.47)))),12.);
         caustic*=.1+exp(-95.*(nd-.47)*(nd-.47));
         vec3 glass=base*vec3(.91,1.035,1.03)*(.14+.92*nd)+reflected*.065;
-        vec3 color=mix(glass,reflected,fresnel)+vec3(.79,.95,1.)*(sun*3.8+caustic*.58);
+        float rim = pow(max(dot(reflection,normalize(vec3(.35,.58,-.74))),0.),mix(93.,10.,small));
+        float meniscus = smoothstep(-.45,-.04,dot(p,axis));
+        glass *= mix(.67,1.,max(meniscus,flying));
+        float bevel = pow(max(0., 1.-abs(nd-.36)*3.4),2.);
+        glass *= 1.-bevel*.27;
+        vec3 color=mix(glass,reflected,fresnel)+vec3(.79,.95,1.)*(sun*3.8+caustic*.63);
+        color+=vec3(.48,.72,1.)*rim*1.18 + caustic*base*.33*(1.-flying);
         gl_FragColor = vec4(color,1.);
       }
     `,
   })
+  const contacts = [new T.Vector4(0, 0, 0, 0), new T.Vector4(0, 0, 0, 0)]
   const drops = new T.InstancedMesh(new T.PlaneGeometry(2, 2), material, 1000)
   drops.frustumCulled = false
   drops.count = 0
   return {
     drops,
     reserve: () => drops.count++,
-    put(id, pos, radius, normal) {
-      instance(drops, id, pos, radius, radius, radius, normal)
+    // Shade the receiving surface itself so the footprint follows its relief
+    // and never introduces a second silhouette in the depth-of-field pass.
+    shade(shader) {
+      shader.uniforms.contactDrops = { value: contacts }
+      shader.vertexShader =
+        'varying vec3 vWetPoint;\n' +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          '#include <begin_vertex>\n vWetPoint = (modelMatrix * vec4(position,1.)).xyz;'
+        )
+      shader.fragmentShader =
+        'uniform vec4 contactDrops[2]; varying vec3 vWetPoint;\n' +
+        shader.fragmentShader.replace(
+          '#include <opaque_fragment>',
+          /* glsl */ `
+        for(int j=0; j<2; ++j) {
+          vec4 bead = contactDrops[j];
+          if (bead.w<=0.) continue;
+          vec3 d = (vWetPoint-bead.xyz)/bead.w;
+          vec3 lateral = d+vec3(-.23,.26,.16);
+          float footprint = 1. - smoothstep(.65,1.59,length(lateral));
+          float caustic = 1. - smoothstep(.0,.26,abs(length(lateral)-1.11));
+          outgoingLight *= 1. - vec3(.41,.34,.32) * footprint;
+          outgoingLight += vec3(.09,.11,.13) * caustic * max(0.,-d.y) * footprint;
+        }
+        #include <opaque_fragment>
+      `
+        )
+    },
+    put(id, pos, radius, normal, stretch = 0.83, flying = false, index) {
+      if (index !== undefined) contacts[index].set(pos.x, pos.y, pos.z, radius)
+      const width = stretch === 0.83 ? radius : radius * Math.cbrt(0.83 / stretch)
+      instance(drops, id, pos, width, width * stretch, flying ? width * 2 : width, normal)
     },
   }
 }

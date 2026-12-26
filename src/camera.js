@@ -30,34 +30,60 @@ function lerpView(a, b, t) {
   return shot
 }
 
-export function framing(mode, p, w, aspect, garden, dew) {
+export function framing(mode, p, w, aspect, garden, dew, selected = 0) {
   const portrait = 1 - smooth(0.56, 1.3, aspect)
   // The moth may have to turn back at any point along the crossing.
   const secondView = w.target === 1 ? smooth(3, 19, p.moth.pos.x - 0.62 * p.moth.pos.z) : 0
   if (mode === 'pollen') {
-    const pos = pollenPoint(p, w.pollen[0].place).clone()
+    const grain = w.pollen[selected]
+    const pos = pollenPoint(p, grain)
     const chest = onMoth(p.moth, COAT)
     const first = chest.distanceTo(p.flowers[0].anther)
     const second = chest.distanceTo(p.flowers[1].stigma)
-    const pickup = w.events.find((e) => e.state === 'sip' && e.target === 0)
-    const deposit = w.events.find((e) => e.state === 'sip' && e.target === 1)
+    const pickup = grain.picked
+    const deposit = grain.deposited
     // Keep the camera on the contact site. Use the actual separation so an interrupted
     // landing pulls back gradually and never cuts to the next flower.
-    const lift = pickup ? smooth(1.6, 6, p.t - pickup.step / FPS) : 0
+    const lift = pickup ? smooth(1.6, 6, p.t - pickup / FPS) : 0
     const carried = Math.max(lift, smooth(0.035, 3.04, first))
     const approach = pickup ? 1 - smooth(0.05, 3.12, second) : 0
-    const finished = deposit ? smooth(2.4, 7, p.t - deposit.step / FPS) : 0
+    const finished = deposit ? smooth(2.4, 7, p.t - deposit / FPS) : 0
     const flight = deposit ? 0.18 * finished : carried * (1 - approach)
-    const distance = mix(1.56, 10.85, flight)
+    const left = !pickup && w.visited !== -1
+    const distance = mix(selected ? 1.09 : 1.56, left ? 3.1 : 10.85, flight)
     const after = deposit ? smooth(1.25, 6.8, second) : 0
     const crossing = pickup ? smooth(0.08, 2.56, first) : 0
     const behind = pickup ? clamp(-COAT.clone().applyQuaternion(p.moth.q).z * 3.6) : 0
     const heading = V(1, 0, 0).applyQuaternion(p.moth.q)
     const returning = crossing * smooth(-0.32, 0.28, -heading.z) * smooth(0.25, 0.83, heading.x) * (1 - after)
+    const nearAnther = 1 - smooth(0.18, 2.56, first)
+    const nearLobe = 1 - smooth(0.18, 2.56, second)
+    const turn = crossing * smooth(0.02, 0.32, heading.z) * (1 - smooth(0.6, 0.83, heading.z)) * (1 - after)
+    // Ease around the supporting leg as the moth lifts off the receiving flower.
+    const release = deposit ? nearLobe * smooth(2.8, 5.7, p.t - deposit / FPS) : 0
     const pitch =
-      -0.12 - 0.45 * crossing * (0.76 + 0.24 * behind) * (1 - after) + 0.1 * after + 0.22 * returning
-    const yaw = mix(-0.24, -0.1, crossing) + 0.29 * returning
-    return view(pos, distance, yaw, pitch, distance * 0.138)
+      0.104 * release -
+      0.083 * turn +
+      0.222 * nearAnther -
+      0.041 * nearLobe -
+      0.12 -
+      0.45 * crossing * (0.76 + 0.24 * behind) * (1 - after) +
+      0.1 * after +
+      0.22 * returning
+    const yaw =
+      mix(-0.24, -0.1, crossing) + 0.29 * returning - 0.76 * nearLobe + 0.455 * release + 0.021 * nearAnther
+    const shot = view(pos, distance, yaw, pitch, distance * 0.138)
+    if (grain.released === null) return shot
+    const age = p.t - grain.released / FPS
+    const landing = smooth(-3.8, -8.4, pos.y)
+    const falling = view(pos, mix(2.16, 1.11, landing), -0.21, mix(0.27, 1.24, landing))
+    return lerpView(shot, falling, smooth(0, 1.64, age))
+  }
+  if (mode === 'scent') {
+    const center = p.moth.pos.clone().add(V(0, 0.8, 0))
+    const source = p.flowers[0].anther.clone().lerp(p.flowers[1].stigma, secondView)
+    center.lerp(source, 0.36 - 0.036 * portrait)
+    return view(center, 25.8 + 2.5 * portrait, -0.1 + 0.24 * secondView, 0.12, 6.9)
   }
   if (mode === 'moth') {
     const axis = onMoth(p.moth, V(0.14, 1.24, 0))
@@ -71,6 +97,21 @@ export function framing(mode, p, w, aspect, garden, dew) {
       .applyQuaternion(p.moth.q)
       .normalize()
     return view(eye, 2.49, Math.atan2(from.x, from.z), Math.asin(from.y), 0.5)
+  }
+  if (mode === 'drop') {
+    const { drops, impact, released } = p.water
+    const [a, b] = drops
+    const gap = b.r ? a.pos.distanceTo(b.pos) : 0
+    const meeting = smooth(0.25, 0.92, gap)
+    const edge = smooth(0.7, 1, a.v)
+    const fall = released === null ? 0 : smooth(0, 0.65, p.t - released / FPS)
+    const rest = impact === null ? 0 : smooth(0, 1.8, p.t - impact / FPS)
+    const center = a.pos.clone().lerp(b.pos, 0.42 * meeting)
+    center.y -= 1.13 * edge * (1 - fall)
+    const distance = mix(3.37 + 1.44 * gap * meeting, 9.05, edge) - 5.29 * rest
+    const yaw = 0.26 - 0.42 * edge + 0.28 * rest
+    const pitch = 0.69 - 0.56 * edge + 0.58 * rest
+    return view(center, distance, yaw, pitch, 0.21 * distance)
   }
   if (mode === 'dew') {
     const { leaf, drop } = dew
@@ -130,16 +171,19 @@ export class Viewer {
   resize() {
     this.camera.aspect = this.canvas.clientWidth / this.canvas.clientHeight
   }
-  go(mode, instant = false, rate = 1) {
+  go(mode, instant = false, rate = 1, grain = 0) {
+    const nearby = mode === 'pollen' && this.mode === mode
     this.mode = mode
+    this.grain = grain
     this.zoomFactor = 1
-    const duration = mode === 'pollen' ? Math.min(1.4, 3 / rate) : 1.04
+    const duration = nearby ? 0.4 : mode === 'pollen' ? Math.min(1.4, 3 / rate) : 1.04
     this.transition = this.frame && !instant ? { start: this.frame, elapsed: 0, duration } : null
     this.invalidate()
   }
   update(p, w, dt) {
     const c = this.camera
-    const end = this.mode === 'manual' ? this.manual : framing(this.mode, p, w, c.aspect, this.garden, this.dew)
+    const end =
+      this.mode === 'manual' ? this.manual : framing(this.mode, p, w, c.aspect, this.garden, this.dew, this.grain)
     if (this.mode !== 'manual') {
       if (this.mode !== 'home') {
         // Widen the lens in portrait. Moving the camera backwards puts it behind
@@ -167,11 +211,14 @@ export class Viewer {
       c.projectionMatrixInverse.copy(c.projectionMatrix).invert()
     }
     c.updateMatrixWorld()
-    const anchor = pollenPoint(p, w.pollen[0].place).clone().project(c)
+    this.drop = p.water.drops[0]
+    const g = w.pollen[this.grain]
+    const anchor = pollenPoint(p, g).project(c)
     return {
       focus: distance + focusOffset,
       spread,
       anchor,
+      radius: g.radius,
       zoom,
       moving: !!this.transition,
     }
@@ -183,6 +230,12 @@ export class Viewer {
       this.camera
     )
     const hits = this.ray.intersectObjects(this.scene.children, true)
+    const d = this.drop
+    if (d && this.ray.ray.distanceSqToPoint(d.pos) < d.r * d.r * 1.6) {
+      const nearest = hits.find(visibleHit)
+      if (!nearest || nearest.distance >= this.ray.ray.origin.distanceTo(d.pos) - d.r)
+        return { point: d.pos, subject: 'drop' }
+    }
     for (const hit of hits) {
       let obj = hit.object
       if (!visibleHit(hit)) continue
@@ -195,7 +248,8 @@ export class Viewer {
         const drop = obj.userData.drops.reduce((a, b) => (cost(a) < cost(b) ? a : b))
         this.dew = { leaf: obj, drop }
       }
-      return { point: hit.point, subject }
+      const grain = hit.object.userData.grainIndices?.[hit.instanceId] ?? obj?.userData.activeGrain
+      return { point: hit.point, subject, grain }
     }
     return {}
   }
@@ -216,7 +270,11 @@ export class Viewer {
   }
   zoom(factor, x, y) {
     if (!this.frame) return
-    if (['pollen', 'moth', 'beetle', 'dew', 'eye', 'farEye', 'firefly0', 'firefly1'].includes(this.mode)) {
+    if (
+      ['pollen', 'moth', 'scent', 'beetle', 'dew', 'drop', 'eye', 'farEye', 'firefly0', 'firefly1'].includes(
+        this.mode
+      )
+    ) {
       this.zoomFactor = clamp((this.zoomFactor || 1) * factor, 0.37, 2.45)
     } else {
       this.takeOver()
@@ -268,8 +326,8 @@ export class Viewer {
       if (!pointers.delete(e.pointerId)) return
       if (!pointers.size) canvas.classList.remove('holding')
       if (!moved && e.type === 'pointerup') {
-        const { subject } = this.pick(e.clientX, e.clientY)
-        if (subject) this.select(subject)
+        const { subject, grain } = this.pick(e.clientX, e.clientY)
+        if (subject) this.select(subject, false, grain)
         else if (this.mode !== 'home') this.select('home')
       }
     }

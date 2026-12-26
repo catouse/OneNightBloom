@@ -85,7 +85,9 @@ footer { gap: clamp(32px, 3.8vw, 74px); bottom: var(--bottom); z-index: 3; }
 #observation, #notice { position: absolute; bottom: calc(var(--bottom) + 85px); display: flex; align-items: center; gap: 18px; text-shadow: 0 1px 9px #000; }
 #observation { left: var(--edge); pointer-events: none; isolation: isolate; }
 #observation::before { content: ''; position: absolute; inset: -32px -48px; background: radial-gradient(ellipse,#00101399,transparent 72%); z-index: -1; }
-#home { height: 38px; padding: 0 15px; pointer-events: auto; background: #041719a8; }
+#home, #lens { height: 38px; padding: 0 15px; pointer-events: auto; background: #041719a8; }
+#lens { color: var(--gold); padding: 0 13px; }
+.example { color: var(--gold); border-radius: 0; text-decoration: underline; text-underline-offset: 3px; }
 #home svg { width: 17px; }
 #subject { display: flex; align-items: center; gap: 13px; font-size: 14px; }
 #subject strong { font: 600 19px var(--serif); letter-spacing:.09em; color: #ffe4ac; }
@@ -156,7 +158,9 @@ h3 { font-size: 15px; margin: 0 0 5px; font-weight: 550; }
   #play { width: 42px; height: 42px; }
   .transport { gap: 12px; }
   #stages button { letter-spacing: 0; }
-  #observation { gap: 12px; }
+  #observation { gap: 10px; right: var(--edge); }
+  #observation:has(#lens:not([hidden])) #home { font-size: 0; padding: 0; width: 38px; flex: none; gap: 0; }
+  #lens { margin-left: auto; padding: 0 10px; font-size: 12px; }
   #subject { display: grid; gap: 0; font-size: 12px; }
   #subject strong { font-size: 16px; }
   .shade, #app[data-detail=true] .shade { background: linear-gradient(to bottom,#001017c9,transparent 22%,transparent 56%,#010c0efa 100%); }
