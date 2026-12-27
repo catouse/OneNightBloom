@@ -14,7 +14,7 @@ import {
   vertex,
   trace,
   tension,
-  budWidth,
+  shapeBud,
   ROWS,
   COLS,
 } from './petals.js'
@@ -192,12 +192,15 @@ function corolla(parent, silk, rng, second, dew) {
   for (const [id, petal] of petals.entries()) {
     const { j, phase, tint } = petal
     const sepal = j === 0
-    const density = (sepal ? 1.56 : 1.04) + 0.14 * cos(phase * 2 + petal.a)
+    const density = (sepal ? 1.01 + 0.68 * petal.ridge : 1.04) + 0.14 * cos(phase * 2 + petal.a)
     const warmth = sin(phase * 3 + petal.a)
-    const base = color(sepal ? 0x746236 : 0xbca369)
-    const middle = color(sepal ? 0xde744b : j === 1 ? 0xf2ede4 : 0xfff8e4)
-    const tip = color(sepal ? 0xf5b191 : 0xfdfcff)
-    if (sepal) middle.lerp(color(0x99302f), tint)
+    const base = color(sepal ? 0x657739 : 0xbca369)
+    const middle = color(sepal ? 0xe88369 : j === 1 ? 0xf2ede4 : 0xfff8e4)
+    const tip = color(sepal ? 0xf5b58e : 0xfdfcff)
+    if (sepal) {
+      middle.lerp(color(0x882333), tint).lerp(color(0x8a9843), 0.8 * petal.blush ** 4)
+      tip.lerp(color(0xb83f43), petal.blush * 0.71)
+    }
     for (const [i, line] of petal.skin.entries()) {
       const { v, s } = line
       for (let c = 0; c <= cols; c++) {
@@ -205,7 +208,7 @@ function corolla(parent, silk, rng, second, dew) {
         const u = c / cols,
           x = u * 2 - 1,
           edge = Math.abs(x)
-        const { across, height, pleat } = fold(petal, line, x)
+        const { across, height, pleat, keel } = fold(petal, line, x)
         transverse[k] = across
         striae[k] = height
         pleats[k] = pleat
@@ -228,8 +231,13 @@ function corolla(parent, silk, rng, second, dew) {
           .clone()
           .lerp(middle, smooth(0, 0.41, v))
           .lerp(tip, smooth(0.37, 0.95, v))
-        if (sepal) col.lerp(color(0xffd9af), edge ** 3 * 0.46)
-        else col.lerp(color(0xfff9f3), edge ** 4 * 0.55)
+        if (sepal) {
+          const rib = keel * (1 - 0.81 * v)
+          epidermis[4 * k + 2] *= 0.84 + 0.55 * rib + 0.21 * (1 - edge)
+          col.lerp(base, smooth(0.52, 0.04, v + 0.07 * patch) * 0.57)
+          col.lerp(color(0xb4b95d), 0.27 * rib + 0.095 * smooth(0.1, 0.85, patch))
+          col.lerp(color(0xffd9af), edge ** 3 * 0.24)
+        } else col.lerp(color(0xfff9f3), edge ** 4 * 0.55)
         col.multiplyScalar(mix(0.38, 1.16, smooth(0.01, 0.52, v)) * (1 - 0.055 * cos(5 * x + phase) * s))
         col.r *= 1 + 0.025 * warmth
         col.b *= 1 - 0.055 * warmth
@@ -278,12 +286,9 @@ function corolla(parent, silk, rng, second, dew) {
       })
     }
     settle(age)
-    if (age < 18)
-      for (let k = 0; k < positions.length; k += 3) {
-        const width = budWidth(age, positions[k + 2])
-        positions[k] *= width
-        positions[k + 1] *= width
-      }
+    if (age < 27)
+      for (let k = 0; k < positions.length; k += 3)
+        shapeBud(point.fromArray(positions, k), age).toArray(positions, k)
     for (const p of petals) bladeNormals(p.skin, cols, positions, normals)
     wall.measure(f.core)
     shade()

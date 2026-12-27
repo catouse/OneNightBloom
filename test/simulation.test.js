@@ -17,7 +17,7 @@ import {
   pollenPoint,
 } from '../src/simulation.js'
 import { framing } from '../src/camera.js'
-import { adhesion, carry } from '../src/pollen.js'
+import { adhesion, carry, pollenOrientation } from '../src/pollen.js'
 
 const close = (a, b, epsilon = 1e-9) => assert.ok(Math.abs(a - b) < epsilon, a + ' ≠ ' + b)
 const inventory = (w) =>
@@ -41,7 +41,7 @@ test('a short pollenkitt bridge couples drift without moving a distant neighbour
     local: V(0, -0.81, 0.032 * i),
   }))
   function drift(grains) {
-    w.pollen = grains.map((g) => ({ ...g, local: g.local.clone() }))
+    w.pollen = grains.map((g) => ({ ...g, local: g.local.clone(), orientation: g.orientation.clone() }))
     carry(w, p)
     return w.pollen.map((g) => g.local.x)
   }
@@ -53,6 +53,61 @@ test('a short pollenkitt bridge couples drift without moving a distant neighbour
   pair[1].local.z = 0.08
   assert.equal(adhesion(...pair, 0.08), 0)
   assert.equal(drift(pair)[0], free[0])
+})
+
+test('a tangential slide turns the wall, compression does not, and a liquid bridge transmits torque', () => {
+  function roll(dx, dy, gap) {
+    const w = createWorld()
+    w.step = FPS
+    const p = sample(w)
+    p.moth.support = 1
+    w.pollen = w.pollen.slice(0, 2)
+    for (const [i, g] of w.pollen.entries()) {
+      g.place = 'coat'
+      g.picked = w.step - 12
+      g.radius = 0.014
+      g.orientation.identity()
+      g.local.set(0, -0.81, i * gap)
+    }
+    w.pollen[0].roll = V(dx, dy, 0)
+    carry(w, p)
+    return w.pollen.map((g) => g.orientation)
+  }
+  const [forward, free] = roll(0.007, 0, 0.08)
+  const [back] = roll(-0.007, 0, 0.08)
+  const [seated] = roll(0, 0.007, 0.08)
+  assert.ok(forward.z > 0 && forward.x === 0 && forward.y === 0)
+  // The fibre density, and hence the grip, differs on the two sides.
+  assert.ok(back.z < 0 && back.x === 0 && back.y === 0)
+  assert.equal(seated.w, 1)
+  assert.equal(free.w, 1)
+  const [moving, neighbour] = roll(0.007, 0, 0.032)
+  assert.ok(moving.y < 0 && neighbour.y < 0)
+  assert.ok(neighbour.z === 0 && neighbour.x === 0)
+})
+
+test('the tracked grain keeps its world pose on both handoffs and rolls progressively after contact', () => {
+  const night = new Night()
+  const grain = night.seek(allSteps).pollen[0]
+  for (const step of [grain.picked, grain.deposited]) {
+    const w = night.seek(step - 1)
+    const before = pollenOrientation(sample(w, step / FPS), w.pollen[0])
+    tick(w)
+    const seated = pollenOrientation(sample(w), w.pollen[0])
+    assert.ok(before.angleTo(seated) < 1e-6)
+    let last = seated
+    for (let i = 0; i < 13; i++) {
+      tick(w)
+      const q = pollenOrientation(sample(w), w.pollen[0])
+      close(q.length(), 1)
+      assert.ok(last.angleTo(q) < 0.025)
+      last = q
+    }
+    assert.ok(seated.angleTo(last) > 0.04 && seated.angleTo(last) < 0.22)
+    night.seek(step - FPS)
+    const replay = night.seek(step + 13)
+    assert.deepEqual(pollenOrientation(sample(replay), replay.pollen[0]), last)
+  }
 })
 
 test('a grain touches both surfaces before changing hands and keeps its ID', () => {
@@ -322,6 +377,34 @@ test('interruption changes the pickup and a crosswind can dislodge individual gr
     assert.ok(framing('pollen', p, final, 1.78, null, null, grain.id - 1).center.distanceTo(point) < 1e-8)
   }
   assert.ok(final.pollen.every((g) => !g.released || (g.picked < g.released && !g.deposited)))
+})
+
+test('a loose grain tumbles from its own release pose and comes to rest in the moving leaf frame', () => {
+  const night = new Night()
+  const w = night.seek(86 * FPS)
+  night.act('wind')
+  const grain = w.pollen[1]
+  for (const stage of ['air', 'fallen']) {
+    let before
+    while (w.step < 100 * FPS && grain.place !== stage) {
+      before = pollenOrientation(sample(w, (w.step + 1) / FPS), grain)
+      tick(w)
+    }
+    assert.equal(grain.place, stage)
+    const landed = pollenOrientation(sample(w), grain)
+    assert.ok(before.angleTo(landed) < 1e-6)
+    if (stage === 'air') {
+      const between = pollenOrientation(sample(w, (w.step + 0.5) / FPS), grain)
+      assert.ok(landed.angleTo(between) > 0.001)
+      assert.deepEqual(pollenOrientation(sample(w), grain), landed)
+    }
+  }
+  assert.ok(grain.leaf !== undefined)
+  const fixed = grain.orientation.clone()
+  const first = pollenOrientation(sample(w), grain)
+  const later = night.seek(w.step + 2 * FPS)
+  assert.deepEqual(later.pollen[1].orientation, fixed)
+  assert.ok(first.angleTo(pollenOrientation(sample(later), later.pollen[1])) > 0.0001)
 })
 
 test('rewinding exactly to a checkpoint preserves same-step inputs and invalidates a changed future', () => {

@@ -1,3 +1,4 @@
+import { Quaternion } from 'three'
 import {
   ANTHER,
   ANTHER_OFFSET,
@@ -7,6 +8,7 @@ import {
   GRAINS,
   STIGMA,
   STIGMA_OFFSET,
+  TAU,
   V,
   inFlower,
   onMoth,
@@ -23,10 +25,22 @@ const up = V().crossVectors(transverse, along)
 const antherCenter = ANTHER.clone().sub(ANTHER_OFFSET)
 const lobe = STIGMA.clone().sub(STIGMA_OFFSET)
 
+// Sample a uniform pole and a separate turn around it. The shell's
+// orientation must not consume any of the placement or adhesion sequence.
+function shellPose(rng) {
+  const y = 2 * rng() - 1,
+    r = sqrt(1 - y * y),
+    a = TAU * rng()
+  return new Quaternion()
+    .setFromUnitVectors(vertical, V(r * cos(a), y, r * sin(a)))
+    .multiply(new Quaternion().setFromAxisAngle(vertical, TAU * rng()))
+}
+
 // The exposed chamber follows the packing ellipse between the rolled
 // valves. The prominent grain at the lip is the one the camera starts on.
 export function pollenPatch(seed) {
   const rng = random(seed + 338)
+  const pose = random(seed + 791)
   const grains = []
   for (let i = 0; i < GRAINS; i++) {
     const radius = i ? 0.0115 + 0.007 * rng() : 0.022
@@ -71,7 +85,7 @@ export function pollenPatch(seed) {
       patch: rng(),
       dose: 0,
       shear: 0,
-      spin: i * 2.39996,
+      orientation: shellPose(pose),
       picked: null,
       deposited: null,
       released: null,
@@ -82,6 +96,18 @@ export function pollenPatch(seed) {
 
 function landingPose(p, i) {
   return bladePose(p.t, p.env, catchers[i].phase, i === 0 ? p.water.bend : 0)
+}
+
+// Orientation is local to the same surface as the centre, or in world
+// space during flight. Sampling between ticks never advances the model.
+export function pollenOrientation(p, g, out = new Quaternion()) {
+  out.copy(g.orientation)
+  if (g.place === 'coat') return out.premultiply(p.moth.q)
+  if (g.place === 'anther') return out.premultiply(p.flowers[0].q)
+  if (g.place === 'stigma') return out.premultiply(p.flowers[1].q)
+  if (g.place === 'fallen' && g.leaf !== undefined) return out.premultiply(landingPose(p, g.leaf))
+  if (g.place === 'air') tumble(g, out, p.t - p.step / FPS)
+  return out
 }
 
 export function pollenPoint(p, grain) {
@@ -110,6 +136,15 @@ export const fiberHeight = (density) => 0.083 + 0.084 * density
 
 const coatDistance = (v) => 0.72 * (hypot(v.x / 0.952, v.y / 0.72, v.z / 0.705) - 1)
 
+const coatGradient = V(0.57, 1, 1.043)
+function surfaceNormal(g, out) {
+  out.copy(g.local)
+  if (g.place === 'coat') out.multiply(coatGradient)
+  else if (g.place === 'anther') out.sub(antherCenter).addScaledVector(along, -0.82 * out.dot(along))
+  else out.sub(lobe).divide(LOBE).divide(LOBE)
+  return out.normalize()
+}
+
 // Project the last little roll onto the receiving surface. The coat holds
 // the grain in its nap; the wet lobe pushes back as the papillae compress.
 function adhere(g, local, receiving, scale) {
@@ -121,17 +156,16 @@ function adhere(g, local, receiving, scale) {
     normal.copy(d).divide(LOBE).divide(LOBE).normalize()
     const gap = d.dot(normal) * (1 - 1 / Math.max(0.001, d.clone().divide(LOBE).length()))
     seat = 0.83 * radius + 0.009 - gap
-  } else normal.multiply(V(0.57, 1, 1.043)).normalize()
-  const spin = (receiving ? -0.36 : 0.25) * (0.68 + g.tack * 0.53)
+  } else normal.multiply(coatGradient).normalize()
+  const slide = (receiving ? -0.36 : 0.25) * (0.68 + g.tack * 0.53)
   const tangent = V(1, -0.04, -0.22).projectOnPlane(normal).normalize()
-  g.roll = { delta: tangent.multiplyScalar(spin * radius).addScaledVector(normal, seat), spin }
+  g.roll = tangent.multiplyScalar(slide * radius).addScaledVector(normal, seat)
 }
 
 function settle(g, step) {
   const age = (step - (g.deposited ?? g.picked)) / FPS
   const fraction = smooth(0, 0.39, age) - smooth(0, 0.39, age - 1 / FPS)
-  g.local.addScaledVector(g.roll.delta, fraction)
-  g.spin += fraction * g.roll.spin
+  g.local.addScaledVector(g.roll, fraction)
   if (age >= 0.39) g.roll = null
 }
 
@@ -181,7 +215,9 @@ export function brush(w, p) {
     const depth = receiving ? 0.87 * g.radius : 0.04
     g.dose += (grip * smooth(0, depth, compression) * (1 - p.env.wind * 0.66)) / FPS
     if (g.dose < resistance(g, receiving)) continue
-    // Changing coordinates leaves the centre at the very same world point.
+    // Rebase both the centre and the shell at the instant of contact.
+    // Do not rotate a furrow to match the axes of the new support.
+    g.orientation.premultiply(receiving ? p.moth.q : donor.q).premultiply(inverse).normalize()
     if (receiving) g.shed = g.local.clone()
     else {
       // The impression stays in flower space even after the grain changes
@@ -228,12 +264,7 @@ function keepApart(grains, p) {
         const coat = g.place === 'coat'
         const host = coat ? p.moth : p.flowers[g.place === 'anther' ? 0 : 1]
         const scale = coat ? 1 : host.scale * host.core
-        const normal = g.local.clone()
-        if (coat) normal.multiply(V(0.57, 1, 1.043))
-        else if (g.place === 'anther') {
-          normal.sub(antherCenter).addScaledVector(along, -0.82 * normal.dot(along))
-        } else normal.sub(lobe).divide(LOBE).divide(LOBE)
-        normal.applyQuaternion(host.q).normalize()
+        const normal = surfaceNormal(g, V()).applyQuaternion(host.q)
         // The elastic brush can give way into the coat at a wet contact.
         const z = coat && other.place === 'stigma' ? 0 : delta.dot(normal)
         delta.addScaledVector(normal, -z)
@@ -247,7 +278,6 @@ function keepApart(grains, p) {
           layer.add(delta.divide(LOBE)).setLength(extent).multiply(LOBE).add(lobe)
         } else g.local.add(delta)
         near[j].copy(pollenPoint(p, g))
-        g.spin += shift / g.radius
       }
       if (!moved) break
     }
@@ -261,6 +291,64 @@ export function adhesion(a, b, distance) {
 }
 
 const hold = (g) => 0.16 + fibers(g.local) * 0.52 + 0.23 * g.tack
+
+// Scratch indexed by the stable grain IDs. Only the final displacement of
+// a step counts, never the intermediate corrections of the packing solver.
+const slides = Array.from({ length: GRAINS }, () => V())
+const turns = Array.from({ length: GRAINS }, () => V())
+const rotation = new Quaternion()
+
+function contactScale(p, g) {
+  if (g.place === 'coat') return 1
+  const flower = p.flowers[g.place === 'anther' ? 0 : 1]
+  return flower.scale * flower.core
+}
+
+function rollContacts(grains, p) {
+  const surface = grains.filter((g) => g.place !== 'air' && g.place !== 'fallen')
+  const axis = V(),
+    relative = V()
+  for (const g of surface) {
+    const i = g.id - 1
+    slides[i].subVectors(g.local, slides[i])
+    turns[i].set(0, 0, 0)
+    if (!slides[i].lengthSq()) continue
+    const grip = g.place === 'coat' ? hold(g) : 0.38 + 0.51 * g.tack
+    // Pure compression into the nap or a wet papilla has no rolling moment.
+    turns[i].crossVectors(surfaceNormal(g, axis), slides[i]).multiplyScalar(grip)
+  }
+  for (const a of surface) {
+    const i = a.id - 1
+    if (!slides[i].lengthSq()) continue
+    const scale = contactScale(p, a)
+    for (const b of surface) {
+      const j = b.id - 1
+      if (a.place !== b.place || i === j || (j < i && slides[j].lengthSq())) continue
+      const link = adhesion(a, b, a.local.distanceTo(b.local) * scale)
+      if (!link) continue
+      // Shearing a short oil bridge tugs on opposite points of the two
+      // walls. A shared translation, or stretching along the bridge, adds no twist.
+      relative.subVectors(slides[j], slides[i])
+      axis.subVectors(b.local, a.local).normalize().cross(relative).multiplyScalar(0.31 * link)
+      turns[i].add(axis)
+      turns[j].add(axis)
+    }
+  }
+  for (const g of surface) {
+    const turn = turns[g.id - 1]
+    const length = turn.length()
+    if (!length) continue
+    const angle = (length * contactScale(p, g)) / g.radius
+    // Rapid slips exceed the static friction available in one step.
+    const limit = 0.08 + 0.09 * g.tack
+    rotation.setFromAxisAngle(turn.normalize(), limit * Math.tanh(angle / limit))
+    g.orientation.premultiply(rotation).normalize()
+  }
+}
+
+function tumble(g, out, dt) {
+  if (dt) out.premultiply(rotation.setFromAxisAngle(g.tumbleAxis, g.velocity.length() * 2.4 * dt)).normalize()
+}
 
 // Share the drag on a cluster before moving any member. The strength of
 // each individual anchor still decides when the grain breaks loose.
@@ -287,12 +375,13 @@ export function carry(w, p) {
   const { wind, air } = p.env
   const drag = wind && sharedDrag(w.pollen)
   for (const g of w.pollen) {
+    slides[g.id - 1].copy(g.local)
     if (g.roll) settle(g, w.step)
     if (g.place === 'air') {
       const prior = g.local.clone()
+      tumble(g, g.orientation, 1 / FPS)
       g.velocity.lerp(V(air.x * 0.56, -1.8 - g.radius * 24, air.z * 0.7), 0.074)
       g.local.addScaledVector(g.velocity, 1 / FPS)
-      g.spin += (g.velocity.length() * 2.4) / FPS
       if (g.local.y < -5) {
         for (const [i, leaf] of catchers.entries()) {
           const q = landingPose(p, i)
@@ -300,6 +389,7 @@ export function carry(w, p) {
           if (!at) continue
           g.leaf = i
           g.local.copy(at.local).addScaledVector(at.normal, 0.48 * g.radius)
+          g.orientation.premultiply(q.invert()).normalize()
           g.place = 'fallen'
           break
         }
@@ -321,23 +411,21 @@ export function carry(w, p) {
     const slip = ((flow * (1 - friction) + (1 - p.moth.support) * 0.025) * 0.044) / FPS
     if (slip) {
       const move = air.clone().applyQuaternion(p.moth.q.clone().invert())
-      const normal = g.local
-        .clone()
-        .multiply(V(0.57, 1, 1.043))
-        .normalize()
+      const normal = surfaceNormal(g, V())
       move.projectOnPlane(normal).setLength(slip)
       g.local.add(move)
-      g.spin += slip / g.radius
     }
     if (g.shear > 0.425 + g.patch * 0.244 + grip * 0.29 + g.tack * 0.1) {
       g.roll = null
       g.released = w.step
       g.shed = g.local.clone()
+      g.tumbleAxis = surfaceNormal(g, V()).applyQuaternion(p.moth.q).cross(air).normalize()
+      g.orientation.premultiply(p.moth.q).normalize()
       g.place = 'air'
-      g.rotation = p.moth.q.clone()
       g.velocity = air.clone().multiplyScalar(0.32).addScaledVector(w.velocity, 0.32)
       g.local.copy(onMoth(p.moth, g.local))
     }
   }
   if (p.moth.support > 0.7 || wind > 0.03) keepApart(w.pollen, p)
+  rollContacts(w.pollen, p)
 }

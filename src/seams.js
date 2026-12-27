@@ -8,12 +8,10 @@ const density = 4
 
 export function seams(blades, cols, xyz, tissue) {
   const half = cols / 2
-  const sheets = blades
-    .filter((p) => p.j)
-    .map((p) => ({
-      blade: p,
-      samples: Array.from({ length: steps }, () => V()),
-    }))
+  const sheets = blades.map((p) => ({
+    blade: p,
+    samples: Array.from({ length: steps }, () => V()),
+  }))
   const pairs = sheets.map((left, i) => {
     const right =
       sheets[i + 1]?.blade.j === left.blade.j ? sheets[i + 1] : sheets.find((p) => p.blade.j === left.blade.j)
@@ -76,17 +74,21 @@ export function seams(blades, cols, xyz, tissue) {
   }
   // On every radial section, retain the height of the preceding whorl.
   // Project onto z - r: it stays well conditioned on upright buds and on
-  // horizontal petals alike. Work from outside in, keeping the water-bearing
-  // midrib and the free edges of the outer whorl unchanged.
+  // horizontal petals alike. Keep the water-bearing whorl fixed. Tuck the
+  // white petals inside it and drape the shorter outer lances over it.
   const wrap = 64
-  const ceiling = new Float32Array(wrap * steps)
+  const inside = new Float32Array(wrap * steps)
+  const outside = new Float32Array(wrap * steps)
   const peak = new Float32Array(steps)
   const falloff = new Float64Array(4)
-  const rings = [1, 2, 3].map((layer) =>
+  const rings = [0, 1, 2, 3].map((layer) =>
     sheets.filter((s) => s.blade.j === layer).flatMap(({ blade }) => blade.skin.map((line) => line.k))
   )
-  function nest(outer, inner) {
-    ceiling.fill(-20)
+  // Both faces of the first white whorl use exactly the same samples.
+  // Store the reverse envelope only while the sepals still hug the bud.
+  function measure(outer, both) {
+    inside.fill(-20)
+    if (both) outside.fill(-20)
     for (const k of outer) {
       for (let c = k; c <= k + cols; c += 2) {
         const x = xyz[3 * c],
@@ -96,6 +98,8 @@ export function seams(blades, cols, xyz, tissue) {
           d = Math.sqrt(r * r + z * z) * density
         if (d >= steps || d < 1) continue
         const a = (1 + Math.atan2(y, x) / (Math.PI * 2)) * wrap
+        const height = z - r,
+          slope = 0.034 + 0.007 * r * r
         const from = (d | 0) - 1,
           to = Math.min(steps - 1, from + 3)
         for (let l = from; l <= to; l++) {
@@ -106,14 +110,19 @@ export function seams(blades, cols, xyz, tissue) {
           const base = (i % wrap) * steps
           // Fade out each sample before it leaves its four-cell stencil.
           // Even a slow change of azimuth must never pop a folded lip.
-          const h = z - r - (0.034 + 0.007 * r * r) * (a - i) ** 2 - 0.9 * Math.max(0, Math.abs(a - i) - 1) ** 2
+          const penalty = slope * (a - i) ** 2 + 0.9 * Math.max(0, Math.abs(a - i) - 1) ** 2
+          const high = height - penalty,
+            low = -height - penalty
           for (let l = from; l <= to; l++) {
-            const level = h - falloff[l - from]
-            if (level > ceiling[base + l]) ceiling[base + l] = level
+            const cost = falloff[l - from]
+            if (high - cost > inside[base + l]) inside[base + l] = high - cost
+            if (both && low - cost > outside[base + l]) outside[base + l] = low - cost
           }
         }
       }
     }
+  }
+  function nest(ceiling, inner, side = 1, weight = 1) {
     // Clear sections need no angular lookup. This upper bound includes
     // the whole width of the compliant band, even in a gust.
     peak.fill(-20)
@@ -130,16 +139,18 @@ export function seams(blades, cols, xyz, tissue) {
         if (d >= steps - 1 || r < 0.09 || d < 2) continue
         const cell = d | 0,
           v = d - cell
-        if (z - r > mix(peak[cell], peak[cell + 1], v) + 0.378) continue
+        const height = side * (z - r)
+        if (height > mix(peak[cell], peak[cell + 1], v) + 0.378) continue
         const a = (1 + Math.atan2(y, x) / (Math.PI * 2)) * wrap
         const i = ((a | 0) % wrap) * steps + cell,
           j = (i + steps) % ceiling.length
         const wall = mix(mix(ceiling[i], ceiling[i + 1], v), mix(ceiling[j], ceiling[j + 1], v), a - (a | 0))
-        const gap = wall + 0.138 - (z - r)
+        const gap = wall + 0.138 - height
         if (gap <= -0.24) continue
-        const lift = gap > 0.24 ? gap : (gap + 0.24) ** 2 / 0.96
-        const h = Math.min(z - r + lift, Math.sqrt(sq) - 0.072)
-        if (h <= z - r) continue
+        const lift = weight * (gap > 0.24 ? gap : (gap + 0.24) ** 2 / 0.96)
+        const level = Math.min(height + lift, Math.sqrt(sq) - 0.072)
+        if (level <= height) continue
+        const h = side * level
         const raised = 0.5 * (Math.sqrt(2 * sq - h * h) - h)
         xyz[3 * c] *= raised / r
         xyz[3 * c + 1] *= raised / r
@@ -167,7 +178,10 @@ export function seams(blades, cols, xyz, tissue) {
       press(left.blade, 1, end)
       press(right.blade, -1, end)
     }
-    nest(rings[0], rings[1])
-    nest(rings[1], rings[2])
+    measure(rings[1], age < 26)
+    if (age < 26) nest(outside, rings[0], -1, smooth(26, 17, age))
+    nest(inside, rings[2])
+    measure(rings[2], false)
+    nest(inside, rings[3])
   }
 }

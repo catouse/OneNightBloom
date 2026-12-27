@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Raycaster, Scene, Texture } from 'three'
+import { Matrix4, Raycaster, Scene, Texture } from 'three'
 import { FPS, Night, V, inFlower, onMoth, sample, tick } from '../src/simulation.js'
 import { ROWS, COLS, sections, refine, trace, fold, vertex, neckLift } from '../src/petals.js'
 import { createFlower } from '../src/flower.js'
@@ -419,13 +419,17 @@ test('opening carries each anther and its dust with the growing filament and rep
     const body = V().fromArray(anthers.instanceMatrix.array, 61 * 16 + 12)
     const grain = V().fromArray(dust.instanceMatrix.array, 60 * 17 * 16 + 12)
     assert.ok(tip.distanceTo(body) < 1e-6)
-    return { tip, offset: grain.sub(tip), donor: flower.tips[0].clone() }
+    // The chamber can now twist under pressure. Check the same point on
+    // its surface in the moving frame, including both ends of the stroke.
+    const pose = new Matrix4()
+    anthers.getMatrixAt(61, pose)
+    return { tip, offset: grain.applyMatrix4(pose.invert()), donor: flower.tips[0].clone() }
   }
   const bud = read(21),
     mid = read(40),
     open = read(69)
   assert.ok(bud.tip.distanceTo(mid.tip) > 0.12 && mid.tip.distanceTo(open.tip) > 0.12)
-  assert.ok(bud.offset.distanceTo(open.offset) < 1e-6)
+  for (const frame of [bud, mid]) assert.ok(frame.offset.distanceTo(open.offset) < 1e-5)
   assert.deepEqual(bud.donor, open.donor)
   assert.deepEqual(read(40), mid)
 })

@@ -17,7 +17,7 @@ import {
   onMoth,
 } from './anatomy.js'
 import { tube, combine, instance, instances } from './geometry.js'
-import { chambers, loosePowder, pollenBed, sac } from './anthers.js'
+import { antherContacts, chambers, loosePowder, pollenBed, sac } from './anthers.js'
 import { powderLayer } from './powder.js'
 
 const { cos, sin } = Math
@@ -175,7 +175,7 @@ export function filamentBed(core, rng, second, pollen, ivory) {
     bumpScale: 0.018,
     emissiveMap: pollen,
     emissive: 0xffac32,
-    emissiveIntensity: 0.34,
+    emissiveIntensity: 0.078,
     roughness: 0.55,
   })
   yellow.onBeforeCompile = (shader) => {
@@ -232,7 +232,7 @@ export function filamentBed(core, rng, second, pollen, ivory) {
       // The pigment correction is for dry powder. Keep the wet glint
       // neutral and preserve the amber colour of the tissue beneath it.
       outgoingLight-=reflectedLight.directSpecular*bare*vec3(.42,.66,.71);
-      outgoingLight *= vec3(1.37,2.03,2.2);
+      outgoingLight *= vec3(1.26,1.78,1.84);
       outgoingLight *= 1.-vCleft*vec3(.62,.75,.88);
       // Local loss of diffuse sky below each grain, including the side
       // facing the camera when its cast shadow falls behind the lip.
@@ -270,6 +270,9 @@ export function filamentBed(core, rng, second, pollen, ivory) {
     new T.IcosahedronGeometry(1, 1),
     false
   )
+  const dustSites = new Float32Array(3 * dust.count)
+  const sacPose = new T.Matrix4()
+  const pollenStart = second ? 0 : 1
   const { yaw, tilt } = flowers[Number(second)]
   const rotation = new T.Quaternion().setFromEuler(new T.Euler(-tilt, yaw, 0, 'YXZ')).invert()
   const up = V(0, 1, 0).applyQuaternion(rotation)
@@ -330,6 +333,8 @@ export function filamentBed(core, rng, second, pollen, ivory) {
       tangent: strand.tangents,
       spine: strand.parameters.path.getSpacedPoints(segments),
       glide: 0.46 + 0.29 * sag,
+      lastTip: V(),
+      lastTilt: new T.Quaternion(),
       closed: -1,
     })
     const direction = i ? V(-sin(a + lean), cos(a + lean), (rng() - 0.5) * 1.9).normalize() : lip.axis
@@ -348,20 +353,22 @@ export function filamentBed(core, rng, second, pollen, ivory) {
     const tint = color(0xffbd79).lerp(color(0xffffee), rng())
     instance(anthers, i, tip, radius, length, radius, q, tint)
     tips.push(tip)
+    anthers.getMatrixAt(i, sacPose)
     for (let j = 0; j < dustCount; j++) {
       const y = 2 * rng() - 1,
         a = TAU * rng()
       const w = 0.98 * Math.sqrt(1 - y * y)
-      const p = sac(cos(a) * w, y, sin(a) * w)
-        .multiply(V(radius, length, radius))
-        .applyQuaternion(q)
-        .add(tip)
       const size = 0.009 + 0.012 * rng()
       // The donor has its own much finer, contact-dependent layer.
-      if (i || second) instance(dust, (second ? i : i - 1) * dustCount + j, p, size)
+      if (i < pollenStart) continue
+      const k = (i - pollenStart) * dustCount + j
+      const site = sac(cos(a) * w, y, sin(a) * w)
+      site.toArray(dustSites, 3 * k)
+      instance(dust, k, site.applyMatrix4(sacPose), size)
     }
   }
   const holds = footholds(strands, Number(second), rotation, up)
+  const separate = antherContacts(strands, tips, anthers)
   const powderMarks = !second && loosePowder(core, anthers)
   const powder = second ? null : powderLayer(core, anthers)
   const open = chambers(core, anthers, strands, second)
@@ -375,11 +382,8 @@ export function filamentBed(core, rng, second, pollen, ivory) {
     offset = V(),
     tangent = V(),
     n = V()
-  const restDust = dust.instanceMatrix.array.slice()
-  const pollenStart = second ? 0 : 1
   const spine = Array.from({ length: segments + 1 }, () => V())
-  const tiltSac = new T.Quaternion(),
-    turn = new T.Quaternion()
+  const turn = new T.Quaternion()
   const weights = Array.from({ length: segments + 1 }, (_, j) => {
     const u = j / segments
     return {
@@ -418,17 +422,36 @@ export function filamentBed(core, rng, second, pollen, ivory) {
       const s = strands[i]
       const closed = 1 - smooth(24 + s.delay, 55 + s.delay, f.age)
       const load = s.hold ? f.canopy.feet[s.hold.index].load : 0
-      const steady = s.closed === closed && load === s.load
-      if (!changed && steady) continue
+      s.steady = s.closed === closed && load === s.load
+      if (!changed && s.steady) continue
       s.load = load
       s.closed = closed
       shift.copy(s.folded).multiplyScalar(closed)
       if (s.hold) shift.addScaledVector(s.hold.bend, load)
-      const tip = tips[i].copy(s.rest).add(shift)
-      const freeHeight = tip.z
+      const tip = offset.copy(s.rest).add(shift)
       const pressure = i ? yieldToWall(tip, wall, 0.1 + s.h, s.glide) : 0
+      moved ||= !s.steady || !tip.equals(s.free) || pressure !== s.pressure
+      s.pressure = pressure
+      s.free.copy(tip)
+    }
+    if (moved) {
+      for (const s of strands) {
+        s.tilt.identity()
+        if (s.pressure) {
+          tangent.set(-s.free.y, s.free.x, 0).normalize()
+          s.tilt.setFromAxisAngle(tangent, (-0.72 * s.pressure) / (0.4 + s.pressure))
+        }
+        if (s.hold) s.tilt.premultiply(turn.setFromAxisAngle(s.tangent[segments], 0.29 * s.load))
+      }
+      separate(wall)
+    }
+    if (!moved && !changed) return open(f.age, false)
+    let bent = false
+    for (let i = 0; i < strands.length; i++) {
+      const s = strands[i]
+      const { tip, closed, tilt: tiltSac } = s
       shift.subVectors(tip, s.rest)
-      let touching = pressure > 0 || tip.z !== freeHeight
+      let touching = false
       for (let j = 0; j < segments; j++) {
         const w = weights[j]
         const p = spine[j]
@@ -439,30 +462,20 @@ export function filamentBed(core, rng, second, pollen, ivory) {
       }
       // Petals still flutter after a filament has cleared the throat.
       // Update its mesh once on release, then leave the free strand alone.
-      if (steady && !touching && !s.touching) continue
+      if (s.steady && !touching && !s.touching && s.lastTip.equals(tip) && s.lastTilt.equals(tiltSac)) continue
       s.touching = touching
-      moved = true
-      tiltSac.identity()
-      if (pressure) {
-        tangent.set(-tip.y, tip.x, 0).normalize()
-        tiltSac.setFromAxisAngle(tangent, (-0.72 * pressure) / (0.4 + pressure))
-      }
+      s.lastTip.copy(tip)
+      s.lastTilt.copy(tiltSac)
+      bent = true
       if (s.hold) {
-        tiltSac.premultiply(turn.setFromAxisAngle(s.tangent[segments], 0.29 * load))
         s.hold.point.copy(s.hold.offset).applyQuaternion(tiltSac).add(tip)
       }
       instance(anthers, i, tip, s.r, s.h, s.r, turn.multiplyQuaternions(tiltSac, s.q))
       if (i >= pollenStart) {
         const start = (i - pollenStart) * dustCount
-        for (let j = start; j < start + dustCount; j++) {
-          const k = j * 16 + 12
-          offset
-            .fromArray(restDust, k)
-            .sub(s.rest)
-            .applyQuaternion(tiltSac)
-            .add(tip)
-            .toArray(dust.instanceMatrix.array, k)
-        }
+        anthers.getMatrixAt(i, sacPose)
+        for (let j = start; j < start + dustCount; j++)
+          offset.fromArray(dustSites, j * 3).applyMatrix4(sacPose).toArray(dust.instanceMatrix.array, j * 16 + 12)
       }
       spine[segments].copy(tip)
       for (let j = 0; j <= segments; j++) {
@@ -478,8 +491,8 @@ export function filamentBed(core, rng, second, pollen, ivory) {
         }
       }
     }
+    if (bent) position.needsUpdate = normal.needsUpdate = true
     if (moved) {
-      position.needsUpdate = normal.needsUpdate = true
       anthers.instanceMatrix.needsUpdate = dust.instanceMatrix.needsUpdate = true
       anthers.boundingSphere = dust.boundingSphere = geometry.boundingSphere
     }

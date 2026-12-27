@@ -295,8 +295,14 @@ test('changing the followed grain preserves each grain’s tint and pose', () =>
   const tint = material.color.clone()
   const orientation = marked.quaternion.clone()
   const location = marked.position.clone()
-  update(p, w, 7)
+  const axis = V(1, 0, 0).applyQuaternion(orientation)
   const matrix = new T.Matrix4()
+  const axes = others.userData.grainIndices.map((id, i) => {
+    others.getMatrixAt(i, matrix)
+    return V().setFromMatrixColumn(matrix, 0).normalize().dot(axis)
+  })
+  assert.ok(axes.some((dot) => dot < -0.5) && axes.some((dot) => Math.abs(dot) < 0.25))
+  update(p, w, 7)
   others.getMatrixAt(0, matrix)
   const color = new T.Color()
   others.getColorAt(0, color)
@@ -336,6 +342,25 @@ test('each collapsed wall keeps its relief through selection, instancing and a c
   }
   assert.ok(dent > 0.075 && intact > 10)
   assert.ok(others.material.bumpMap.image.data.some((v) => v > 200))
+  // Compare the wall itself in local space, independent of each grain's
+  // rigid orientation. The dark furrows and the exposed tips both vary.
+  const { width, height } = others.material.bumpMap.image
+  const body = (width + 1) * (height + 1)
+  const marks = []
+  for (let i = 0; i < attr.count; i += 5) {
+    wall.getVertexPosition(i, point)
+    if (i < body ? wall.geometry.attributes.color.getY(i) < 0.23 : point.length() > 1.12)
+      marks.push({ i, from: point.clone() })
+  }
+  draw(p, w, 7)
+  let channel = 0,
+    spine = 0
+  for (const { i, from } of marks) {
+    wall.getVertexPosition(i, point)
+    if (i < body) channel = Math.max(channel, from.angleTo(point))
+    else spine = Math.max(spine, Math.abs(from.length() - point.length()))
+  }
+  assert.ok(channel > 0.04 && spine > 0.03)
   const distant = new T.PerspectiveCamera()
   distant.position.copy(marked.position).add(V(0, 0, 53))
   draw(p, w, 7, distant)

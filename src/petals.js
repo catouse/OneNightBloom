@@ -7,8 +7,15 @@ export const COLS = 20
 // After the blades have nested, close the whole cap together. Pinching
 // each tip by its own fractional length would reverse their order where
 // short petals lie under long ones. Water uses the same local section.
-export function budWidth(age, z) {
-  return 1 - 0.7 * smooth(18, -2, age) * smooth(4.88, 6.88, z)
+export function shapeBud(p, age) {
+  if (age >= 27) return p
+  const sleeve = smooth(27, 6, age) * smooth(-0.9, 2.5, p.z)
+  const waist = 1 - 0.7 * smooth(18, -2, age) * smooth(4.88, 6.88, p.z)
+  const lean = sleeve * smooth(1.1, 6.6, p.z)
+  p.x = p.x * waist * (1 - 0.154 * sleeve) + 0.169 * lean - 0.27 * sleeve * smooth(6.6, 9.6, p.z)
+  p.y = p.y * waist * (1 - 0.054 * sleeve) + 0.127 * lean + 0.19 * sleeve * smooth(6.7, 9.5, p.z)
+  p.z *= 1 + 0.083 * sleeve
+  return p
 }
 
 // From outer sepals to inner petals. Each row grows along its bent centreline.
@@ -67,6 +74,21 @@ export function layout(rng) {
         start: start + lag,
         end: end + lag,
       })
+      if (!j) {
+        // The outer lances grow in staggered courses. A short broad
+        // shoulder sheaths the base of the finer blade beside it.
+        const p = petals.at(-1)
+        const rank = 0.66 * sin(5 * a + offset) + 0.34 * p.skew
+        p.len += 0.76 * (len - L) + 0.57 * rank
+        p.width *= 1.31 - 0.26 * rank + 0.27 * p.lean
+        p.taper = 0.54 * p.taper + 0.33 * rank
+        p.start = start + 1.24 * lag + 1.68 * rank
+        p.end += 2.3 * rank
+        p.twist += 0.49 * p.lean + 0.23 * p.skew
+        p.hook += 0.13 * rank
+        p.ridge = 0.59 + 0.37 * shape() - 0.13 * rank
+        p.blush = shape()
+      }
     }
   }
   for (const [i, p] of petals.entries()) {
@@ -104,7 +126,9 @@ export function waterPetal(petals) {
 function halfWidth(p, v, s) {
   const broad = smooth(0.25, 0.88, v)
   const taper = p.j ? mix(0.69, 0.92 - 0.54 * p.flare + 0.68 * p.taper, broad) : 0.72 + p.taper * broad
-  const shoulder = p.j ? (0.11 + 0.15 * p.flare) * sin(PI * smooth(0.42, 1, v)) : 0
+  const shoulder = p.j
+    ? (0.11 + 0.15 * p.flare) * sin(PI * smooth(0.42, 1, v))
+    : (0.12 + 0.17 * p.flare) * sin(PI * smooth(0, 0.63, v)) - 0.09 * smooth(0.57, 0.94, v)
   return s ** Math.max(0.4, taper) * (0.81 + 0.36 * v + 0.12 * sin(6.4 * v + p.phase) + shoulder) * p.width
 }
 
@@ -134,7 +158,7 @@ function section(p, v) {
     budAngle,
     half,
     curl,
-    sweep: 0.13 * sin(p.phase + v * 3.7) * v,
+    sweep: 0.13 * sin(p.phase + v * 3.7) * v + (p.j ? 0 : 0.093 * p.skew * sin(v * 4.8) * v),
     hook: p.hook * smooth(0.62, 1, v) + p.lean * (0.13 * distal + 0.07 * distal * distal),
     shoulder: smooth(0.18, 0.62, v) * (1 - 0.62 * smooth(0.72, 1, v)),
     arch: Math.exp(-wrinkle * wrinkle),
@@ -220,7 +244,13 @@ export function fold(p, line, x) {
       rolled * (p.bias > 0 ? 1 : -1) +
       line.arch * (0.105 * sin(7 * x + phase + 11 * v) * edge + 0.19 * p.skew * Math.exp(-seam * seam) * edge) +
       0.031 * sin(6 * x + phase - v * 3))
-  return { across, height, pleat }
+  // Raised midrib on the outward face, two shallower runners beside it.
+  // It narrows as the tissue thins and remains registered to the pigment.
+  if (p.j) return { across, height, pleat }
+  const vein = x - 0.19 * p.lean * sin(5 * v)
+  const keel = Math.exp(-29 * vein * vein) + 0.34 * Math.exp(-86 * (Math.abs(vein) - 0.53) ** 2)
+  const relief = half * p.ridge * (0.22 - 0.12 * v) * keel
+  return { across, height: height - relief, pleat, keel }
 }
 
 // Integrate the tangent, so a change in curvature moves every point beyond it.
@@ -242,10 +272,12 @@ export function trace(p, age, flex, lines, visit, last = lines.length - 1) {
   // longitudinal growth slows and the tip is no longer under tension.
   const relaxed = p.tipFlex || 0
   const loosenAt = (v) => smooth(p.start - 4 + 7 * v, p.end - 3.5 + 5 * v, age)
+  const caught = !p.j && margin ? margin[2].held : 0
   const bendAt = (l, u) =>
     mix(l.budAngle * (0.75 + 0.25 * swelling), l.openAngle, u) +
     flex * l.v * (0.62 + 0.38 * l.v) -
-    (p.held || 0) * l.shoulder +
+    (p.held || 0) * l.shoulder -
+    caught * l.outer * 0.81 +
     relaxed * l.tip * l.tip
   function place(i, l, r, z, loosen, sd, cd) {
     const v = l.v
@@ -281,7 +313,8 @@ export function trace(p, age, flex, lines, visit, last = lines.length - 1) {
     row.inverseWidth = 1 / (l.half + 0.003)
     row.sd = sd
     row.cd = cd
-    const angle = p.a + l.sweep + loosen * l.hook + (1 - open) * v * 0.21 + strain * v * 0.29
+    const twist = strain * v * 0.29 - caught * p.flank * l.outer * 0.46
+    const angle = p.a + l.sweep + loosen * l.hook + (1 - open) * v * 0.21 + twist
     row.ca = cos(angle)
     row.sa = sin(angle)
     // A soft limit lets the contracting shoulders run into the tip
@@ -299,7 +332,9 @@ export function trace(p, age, flex, lines, visit, last = lines.length - 1) {
       0.15 * smooth(0.52, 1.1, row.width) -
       l.shoulder * (1.2 * Math.max(held, 0) + 0.12 * (p.pressure || 0))
     const packing = (0.11 + 0.29 * (3 - p.j)) * smooth(0.54, 1, v)
-    row.r = r + cradle * l.s * l.s + (1 - loosen) * (v ** 5 * 0.27 + packing)
+    // Distal tissue protruding beyond the white bud curls free first.
+    const flick = p.j ? 0 : Math.max(0, p.len - 12.9) * (0.18 + 0.33 * p.flare) * v ** 12
+    row.r = r + cradle * l.s * l.s + (1 - loosen) * (v ** 5 * 0.27 + packing + flick)
     row.z = z - open * 0.3 * v * v
     const drift = (angle - p.a - (1 - open) * v * 0.21) * 0.72
     row.left = 1 / Math.max(0.25, r * (p.left + drift))
@@ -396,7 +431,7 @@ export function canopy(seed) {
       const width = halfWidth(p, v, s) + halfWidth(other, v, s)
       // Compare the chord at each section with the width of both folded
       // margins. The outer end of the seam has a longer lever arm.
-      const span = (0.9 * width) / (0.19 + 1.35 * v)
+      const span = p.j ? (0.9 * width) / (0.19 + 1.35 * v) : (1.16 * width) / (1 - 0.46 * smooth(0.55, 0.88, v))
       return {
         span: span * span,
         pinned: null,
@@ -445,11 +480,16 @@ function peel(petal, peer, age) {
       const limit = 0.113 * smooth(1.02, 0.69, gap)
       m.shear = clamp(m.shear + 0.64 * (offset - (m.last ?? offset)), -limit, limit)
       m.last = offset
-      if (gap > 0.76 && m.pinned === null) m.pinned = petal.angle - 0.16 * peer.angle
+      // A broad overlapping bract grips early and peels from its shoulder
+      // toward the tip. Friction persists until either shear or lift wins.
+      const sheath = !petal.j
+      const grip = sheath ? smooth(1.04, 0.29, gap) : 0
+      if ((sheath || gap > 0.76) && m.pinned === null) m.pinned = petal.angle - 0.16 * peer.angle
       if (m.pinned !== null) {
         const strain = Math.max(0, petal.angle - 0.16 * peer.angle - m.pinned)
-        if (gap >= 1 || strain >= 0.076 + petal.curl * 0.14) m.slipped = true
-        else load = strain
+        const threshold = 0.076 + petal.curl * 0.14 + grip * (0.044 + i * 0.036)
+        if (gap >= 1 || strain + (sheath ? 0.21 * Math.abs(m.shear) : 0) >= threshold) m.slipped = true
+        else load = sheath ? grip * strain : strain
       }
       if (age >= petal.end - 2.2) m.slipped = true
     }

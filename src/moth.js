@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { eyes } from './eyes.js'
-import { fiberHeight, fibers } from './pollen.js'
-import { FPS, clamp, pollenPoint, GRAINS, inFlower, mix, random, smooth, TAU, V } from './simulation.js'
+import { fiberHeight, fibers, pollenOrientation } from './pollen.js'
+import { clamp, pollenPoint, GRAINS, inFlower, mix, random, smooth, TAU, V } from './simulation.js'
 import { NECK, footReach } from './anatomy.js'
 import { exine } from './exine.js'
 import { pollenkitt } from './pollenkitt.js'
@@ -475,19 +475,9 @@ export function createPollen(scene, seed) {
   const { grain, others, material, colors, detail, select, touch } = exine(group, GRAINS, seed)
   const bind = pollenkitt(group)
   const sites = new Array(GRAINS)
-  const axis = V(1, 0, 0)
   const rot = new T.Quaternion()
-  const spin = new T.Quaternion()
   function orientation(p, g, slot) {
-    const host =
-      g.rotation ?? (g.place === 'anther' ? p.flowers[0].q : g.place === 'stigma' ? p.flowers[1].q : p.moth.q)
-    rot.copy(host)
-    const movedAt = g.deposited ?? g.picked
-    if (movedAt !== null && p.t - movedAt / FPS < 0.21) {
-      const from = g.deposited !== null ? p.moth.q : p.flowers[0].q
-      rot.slerp(from, 1 - smooth(0, 0.21, p.t - movedAt / FPS))
-    }
-    rot.multiply(spin.setFromAxisAngle(axis, g.spin))
+    pollenOrientation(p, g, rot)
     touch(slot, p.grips?.[g.id - 1], rot, sites[g.id - 1], g.radius)
     return rot
   }

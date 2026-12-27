@@ -5,11 +5,12 @@ import { instances, mesh, MICRO_CASTERS } from './geometry.js'
 
 const { cos, sin, sqrt, abs, atan2 } = Math
 const golden = 2.39996323
+const meridian = (x, y, z) => atan2(z, x) - 1.76 + 0.18 * y + 0.048 * sin(5 * y + 2 * x)
 
 // Three tapered furrows curve from pole to pole, with a thin aperture
 // near the equator. The protective spines only grow on the raised wall.
 function furrow(x, y, z) {
-  const angle = atan2(z, x) - 1.76 + 0.18 * y + 0.048 * sin(5 * y + 2 * x)
+  const angle = meridian(x, y, z)
   const gap = abs(sin(1.5 * angle)) + 0.68 * y * y
   const seam = 1 - smooth(0.054, 0.32, gap)
   const lip = smooth(0.13, 0.27, gap) * (1 - smooth(0.27, 0.45, gap))
@@ -135,14 +136,15 @@ function spine(fine) {
 // Share the same tissue deformations across all three resolutions and
 // the close shadow pass. Each grain has its own mix of collapsed regions.
 // Move a spine with the wall under it, shortening only the exposed tip.
-function weather(wall, bodyCount) {
+function weather(wall, bodyCount, spines = 0) {
   const { position, normal } = wall.attributes
+  const stride = spines && (position.count - bodyCount) / spines
   const modes = [V(-0.61, 0.42, 0.67), V(0.79, 0.61, -0.16), V(0.22, -0.92, -0.31)]
   const gradients = { position: [], normal: [] }
   wall.morphTargetsRelative = true
   const pt = V(),
     n = V()
-  for (const axis of modes) {
+  for (const [mode, axis] of modes.entries()) {
     axis.normalize()
     const across = V(axis.z, 0, -axis.x).normalize()
     const along = V().crossVectors(across, axis)
@@ -157,6 +159,27 @@ function weather(wall, bodyCount) {
       const height = i < bodyCount ? 0 : Math.max(0, pt.length() - 0.995)
       const loss = 0.104 * basin + 0.105 * crease + 0.69 * height * basin
       pt.addScaledVector(n, 0.029 * sin(9 * u + 3 * v) * basin - loss).addScaledVector(across, -0.057 * u * basin)
+      // Warp each aperture with its surrounding cells and spine roots.
+      // Vary both the inclination of the channel and the width of its lips.
+      const belt = smooth(0.69, 0.27, abs(n.y))
+      if (belt) {
+        const angle = meridian(n.x, n.y, n.z)
+        const slope = 0.28 * axis.x * n.y + 0.063 * sin(5 * n.y + u * 3 + mode)
+        const flare = 0.109 * axis.y * sin(3 * angle)
+        const bend = belt * (slope + flare)
+        pt.x -= n.z * bend
+        pt.z += n.x * bend
+      }
+      if (height) {
+        // The same numbered thorn has different vertex counts at the
+        // two resolutions. Only its exposed shaft can lean or break.
+        const thorn = Math.floor((i - bodyCount) / stride)
+        if (thorn % modes.length === mode) {
+          const lean = sin(7.49 * thorn + mode)
+          pt.addScaledVector(across, 0.52 * lean * height)
+          pt.addScaledVector(n, -0.54 * smooth(0.64, 1, lean) * height)
+        }
+      }
       changed.setXYZ(i, pt.x, pt.y, pt.z)
     }
     const bent = new T.BufferGeometry()
@@ -192,7 +215,7 @@ function wax(holds, relief = null) {
       #ifdef USE_INSTANCING
         vSlot=gl_InstanceID+1;
       #endif
-      float wear = smoothstep(.015,.18,length(transformed-position));
+      float wear = smoothstep(.015,.18,dot(position-transformed,normalize(position)));
       vColor.rgb *= 1.-wear*vec3(.33,.49,.38);
     `
       )
@@ -300,8 +323,8 @@ export function exine(parent, count, seed) {
     high.push(tip(transform, bend, broken))
     medium.push(coarse(transform, bend, broken))
   }
-  const fine = weather(mergeGeometries(high), high[0].attributes.position.count)
-  const nearby = weather(mergeGeometries(medium), bodyCount)
+  const fine = weather(mergeGeometries(high), high[0].attributes.position.count, high.length - 1)
+  const nearby = weather(mergeGeometries(medium), bodyCount, medium.length - 1)
   weather(far, bodyCount)
   const wall = mesh(grain, fine, material, false)
   others.layers.enable(MICRO_CASTERS)

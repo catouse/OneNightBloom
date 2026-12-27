@@ -1,15 +1,61 @@
 import * as T from 'three'
 import { leafBeetle, lanternBeetle } from './insects.js'
-import { flowers, FPS, random, TAU, V } from './simulation.js'
+import { flowers, FPS, random, smooth, TAU, V } from './simulation.js'
 import { bladeSurface, bladePose, receiver, leafPhase, flightLeaves } from './blade.js'
 import { puffLimit } from './scent.js'
-import { combine, ellipsoid, instance, instances, mesh, surface, tube, Z } from './geometry.js'
+import { layout } from './petals.js'
+import { combine, instance, instances, mesh, surface, tube, Z } from './geometry.js'
 
 const { cos, sin, PI } = Math
 const color = (v) => new T.Color(v)
 const material = (v, roughness = 0.5) => new T.MeshStandardMaterial({ color: v, roughness })
 
-function peduncle(scene, base, spec) {
+// Carry each outer midrib down the tube. Adjacent sepals share the valley
+// between their ribs, even where their azimuths are unevenly spaced.
+function calyx(scene, sepals) {
+  const tissue = []
+  const profile = (z) => 0.39 + 0.72 * smooth(-3.7, -0.84, z) - 0.91 * smooth(-0.87, 0.07, z)
+  const green = color(0x657739),
+    vein = color(0xb4b95d)
+  function blade(rows, cols, point) {
+    const colors = []
+    const geometry = surface(rows, cols, (u, v) => {
+      const { a, r, z, tint } = point(u, v)
+      colors.push(tint.r, tint.g, tint.b)
+      return V(r * cos(a), r * sin(a), z)
+    })
+    geometry.setAttribute('color', new T.Float32BufferAttribute(colors, 3))
+    tissue.push(geometry)
+  }
+  blade(21, sepals.length * 8, (u, v) => {
+    const j = u * sepals.length
+    const i = Math.min(Math.floor(j), sepals.length - 1)
+    const t = j - i,
+      p = sepals[i],
+      q = sepals[(i + 1) % sepals.length]
+    const rib = (0.5 + 0.5 * cos(TAU * t)) ** 3 * (p.ridge + (q.ridge - p.ridge) * t)
+    const a = p.a + 2 * p.right * t - 0.18 * (1 - v) ** 2
+    const z = -3.66 + 3.73 * v
+    const r = profile(z) + rib * (0.045 + 0.058 * v)
+    const tint = color(0x873c28).lerp(green, smooth(0.07, 0.73, v)).lerp(vein, 0.3 * rib)
+    tint.multiplyScalar(1 - 0.67 * smooth(0.29, 0.82, v))
+    return { a, r, z, tint }
+  })
+  for (const p of sepals) {
+    if (p.blush < 0.3) continue
+    blade(10, 6, (u, v) => {
+      const x = 2 * u - 1
+      const a = p.a + x * p.left * sin(PI * v) ** 0.68 + 0.28 * p.twist * v
+      const z = -3.11 + p.lean + (1.14 + p.flare) * v
+      const r = profile(z) + (0.065 - 0.1 * x * x) * sin(PI * v) + (0.24 + 0.43 * p.blush) * v ** 3
+      const tint = green.clone().lerp(color(0xa7422f), v * p.blush).lerp(vein, 0.23 * (1 - x * x))
+      return { a, r, z, tint }
+    })
+  }
+  return combine(scene, tissue, new T.MeshStandardMaterial({ vertexColors: true, side: T.DoubleSide }))
+}
+
+function peduncle(scene, base, spec, seed) {
   const direction = V(0, 0, 1).applyEuler(new T.Euler(-spec.tilt, spec.yaw, 0, 'YXZ'))
   const end = spec.base
   const elbow = end.clone().addScaledVector(direction, -3.8 * spec.scale)
@@ -18,7 +64,7 @@ function peduncle(scene, base, spec) {
     .lerp(elbow, 0.58)
     .add(V(spec.lag ? 0.91 : -0.91, -0.4, 1.1))
   const path = new T.CatmullRomCurve3([base, bend, elbow, end])
-  const g = tube(path.points, (u) => spec.scale * (0.38 + 0.22 * u + 0.55 * u ** 6), 41, 32)
+  const g = tube(path.points, (u) => spec.scale * (0.38 + 0.28 * u - 0.56 * u ** 16), 41, 32)
   const { position, normal, uv } = g.attributes
   const colors = [],
     ridge = V()
@@ -40,23 +86,8 @@ function peduncle(scene, base, spec) {
   const original = position.array.slice()
   const stem = mesh(scene, g, new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.49 }))
   stem.userData.subject = spec.id
-  const collar = new T.Group()
-  scene.add(collar)
+  const collar = calyx(scene, layout(random(seed)).filter((p) => !p.j))
   collar.userData.subject = spec.id
-  ellipsoid(collar, material(0xb18641), V(0, 0, -1.04), V(1.23, 1.23, 1.12))
-  const scales = []
-  for (let i = 0; i < 12; i++) {
-    const a = i * 2.4
-    const z = -2.6 + 0.17 * i
-    scales.push(
-      surface(8, 4, (u, v) => {
-        const radius = 0.56 + 0.06 * i + v * 0.58 + v ** 3 * 0.59
-        const theta = a + (u - 0.5) * 0.84 * sin(v * PI)
-        return V(cos(theta) * radius, sin(theta) * radius, z + 1.8 * v)
-      })
-    )
-  }
-  combine(collar, scales, new T.MeshStandardMaterial({ color: 0x9a5533, side: T.DoubleSide }))
   return (f) => {
     collar.position.copy(f.pos)
     collar.quaternion.copy(f.q)
@@ -403,7 +434,7 @@ export function createGarden(scene, leaf, seed, dew, bark) {
   cladode(scene, joints[0], V(-16.92, -7.46, -2.34), V(-20.7, -3, -0.5), 1.6, 0.87, leaf)
   cladode(scene, V(19, -16, -15.3), V(21.3, -12.1, -16.6), joints[1], 1.9, -0.34, leaf)
   cladode(scene, joints[1], V(26, -6, -16), V(22, 2.8, -20), 2.23, -0.89, leaf)
-  const stems = flowers.map((spec, i) => peduncle(scene, joints[i], spec))
+  const stems = flowers.map((spec, i) => peduncle(scene, joints[i], spec, seed + i * 500))
   const fireflies = nightAir(scene, rng)
   const trails = scentTrails(scene)
   return {

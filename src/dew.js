@@ -1,5 +1,5 @@
 import { V, FPS, clamp, mix, smooth } from './anatomy.js'
-import { sections, trace, fold, vertex, ROWS, COLS, waterPetal, budWidth } from './petals.js'
+import { sections, trace, fold, vertex, ROWS, COLS, waterPetal, shapeBud } from './petals.js'
 import { bladePose, leafContact, receiver, leafPhase } from './blade.js'
 
 // The two drops travel on the same vein. Record passage in petal coordinates,
@@ -50,11 +50,7 @@ function groove(f, water, petal) {
     water.lines,
     (i, l, row) => {
       if (i < first - 2) return
-      const point = ({ across, height, pleat }) => {
-        const site = vertex(row, across, height, V(), pleat)
-        const width = budWidth(f.age, site.z)
-        return site.set(site.x * width, site.y * width, site.z)
-      }
+      const point = ({ across, height, pleat }) => shapeBud(vertex(row, across, height, V(), pleat), f.age)
       const pos = point(l.center),
         right = point(l.right),
         left = point(l.left)

@@ -1,11 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Matrix4, Ray, Scene, Texture } from 'three'
+import { Box3, Matrix4, Ray, Scene, Texture } from 'three'
 import { FPS, Night, sample, V } from '../src/simulation.js'
 import { createFlower } from '../src/flower.js'
 
-function specimen(second = false) {
-  const n = new Night(),
+function specimen(second = false, seed) {
+  const n = new Night(seed),
     map = new Texture()
   const flower = createFlower(new Scene(), { silk: map, pollen: map }, second, n.seed, { reserve() {}, put() {} })
   const draw = (t) => {
@@ -35,7 +35,7 @@ function intersects(geometry, start = 0) {
   }
   for (let i = 0; i < triangles.length; i += 3) {
     const k = triangles[i]
-    if (uv.getY(k) < start || epidermis.getX(k) < 13) continue
+    if (uv.getY(k) < start) continue
     read(i)
     for (let x = Math.floor(Math.min(a.x, b.x, c.x)); x <= Math.max(a.x, b.x, c.x); x++)
       for (let y = Math.floor(Math.min(a.y, b.y, c.y)); y <= Math.max(a.y, b.y, c.y); y++)
@@ -110,6 +110,99 @@ test('a brushing anther tilts, carries its dust in its own frame, then relaxes',
   assert.deepEqual(capture(44), touch)
 })
 
+// Test the rendered faces, independently of the ellipsoids used during
+// growth. Only triangles in the common part of both boxes can intersect.
+function checkSacs(flower) {
+  const matrix = new Matrix4(),
+    boxes = []
+  for (const mesh of flower.core.children) {
+    if (mesh.name !== 'Pollen sacs' && mesh.name !== 'Anther valves') continue
+    const { attributes, index } = mesh.geometry
+    for (let i = 0; i < mesh.count; i++) {
+      mesh.getMatrixAt(i, matrix)
+      const center = V().setFromMatrixPosition(matrix)
+      const id = flower.tips.findIndex((v) => v.distanceToSquared(center) < 1e-10)
+      assert.ok(id >= 0)
+      const points = Array.from({ length: attributes.position.count }, (_, k) =>
+        V().fromBufferAttribute(attributes.position, k).applyMatrix4(matrix)
+      )
+      boxes.push({ id, points, index, box: new Box3().setFromPoints(points) })
+    }
+  }
+  const triangle = new Box3(),
+    shared = new Box3(),
+    ray = new Ray(),
+    hit = V()
+  function nearby({ points, index }) {
+    const faces = []
+    for (let k = 0; k < index.count; k += 3) {
+      const a = points[index.getX(k)],
+        b = points[index.getX(k + 1)],
+        c = points[index.getX(k + 2)]
+      triangle.makeEmpty().expandByPoint(a).expandByPoint(b).expandByPoint(c)
+      if (shared.intersectsBox(triangle)) faces.push([a, b, c])
+    }
+    return faces
+  }
+  function cuts(from, to) {
+    for (const face of from)
+      for (let i = 0; i < 3; i++) {
+        const a = face[i],
+          b = face[(i + 1) % 3]
+        ray.origin.copy(a)
+        ray.direction.subVectors(b, a).normalize()
+        const length = a.distanceToSquared(b)
+        for (const [x, y, z] of to)
+          if (ray.intersectTriangle(x, y, z, false, hit) && hit.distanceToSquared(a) <= length) return true
+      }
+    return false
+  }
+  for (const [i, a] of boxes.entries())
+    for (let j = 0; j < i; j++) {
+      const b = boxes[j]
+      if (a.id === b.id || !a.box.intersectsBox(b.box)) continue
+      shared.copy(a.box).intersect(b.box)
+      const left = nearby(a),
+        right = nearby(b)
+      assert.ok(!cuts(left, right) && !cuts(right, left), `intersecting anthers ${a.id} and ${b.id}`)
+    }
+}
+
+test('crowded sacs slide apart and the contact shadows follow the valves through a seek', () => {
+  for (const second of [false, true]) {
+    const { flower, draw } = specimen(second)
+    const sacs = flower.core.getObjectByName('Pollen sacs')
+    const recess = sacs.geometry.attributes.recess
+    function at(age) {
+      draw(age + (second ? 35 : 0))
+      const pressure = Array.from(flower.tips, (_, i) => recess.getW(i))
+      assert.ok(pressure.some((v) => v > 0.6))
+      for (const cover of flower.core.children.filter((m) => m.name === 'Anther valves'))
+        for (let i = 0; i < cover.count; i++) {
+          const point = V().fromArray(cover.instanceMatrix.array, i * 16 + 12)
+          const k = flower.tips.findIndex((v) => v.distanceToSquared(point) < 1e-10)
+          assert.equal(cover.geometry.attributes.recess.getW(i), pressure[k])
+        }
+      return [sacs.instanceMatrix.array.slice(), pressure]
+    }
+    const first = at(49)
+    for (const age of [0, 39, 49, 58, 71]) {
+      at(age)
+      checkSacs(flower)
+    }
+    assert.deepEqual(at(49), first)
+  }
+})
+
+test('a pair trapped between another filament and the inner petal can slide sideways', () => {
+  const { flower, draw } = specimen(false, 1447)
+  draw(44)
+  checkSacs(flower)
+  const tip = flower.tips[135].clone()
+  draw(44 + 1 / FPS)
+  assert.ok(tip.distanceTo(flower.tips[135]) < 0.01)
+})
+
 test('the folded margins, centres and shoulders separate on both flowers, including inserted rows', () => {
   for (const second of [false, true]) {
     const { flower, draw } = specimen(second)
@@ -119,13 +212,13 @@ test('the folded margins, centres and shoulders separate on both flowers, includ
       p = V(),
       q = V()
     const cols = second ? 14 : 20
-    for (const age of [0, 13, 16, 29, 33, 39, 49, 68]) {
+    for (const age of [0, 4, 8, 12, 13, 16, 29, 33, 39, 49, 68]) {
       draw(age + (second ? 35 : 0))
       const cuts = intersects(geometry, 0.32)
       for (let j = 0; j < v.length; j += 6) {
         const k = v[j],
           id = epidermis.getX(k)
-        if (id < 13 || uv.getY(k) < 0.33 || epidermis.getW(k) !== 0) continue
+        if (uv.getY(k) < 0.33 || epidermis.getW(k) !== 0) continue
         for (let i = 0; i <= 4; i++) {
           const col = Math.round((i * cols) / 4)
           p.fromBufferAttribute(position, k + col)
@@ -135,6 +228,21 @@ test('the folded margins, centres and shoulders separate on both flowers, includ
       }
     }
   }
+})
+
+test('the overlapping sepal tips release at different times and replay their stored bends', () => {
+  const { draw } = specimen()
+  function grips(age) {
+    return draw(age).canopy.petals.filter((p) => !p.j).map((p) => ({ ...p.margin[2] }))
+  }
+  const tight = grips(8),
+    peeling = grips(12),
+    free = grips(19)
+  assert.ok(tight.some((m) => m.held > 0.1))
+  assert.ok(peeling.some((m) => !m.slipped && m.held > 0.08))
+  assert.ok(peeling.some((m, i) => m.slipped && Math.abs(m.held) < 0.01 && tight[i].held > 0.1))
+  assert.ok(free.every((m) => m.slipped && Math.abs(m.held) < 0.001))
+  assert.deepEqual(grips(12), peeling)
 })
 
 test('a folded edge slides continuously and rewinds to the same surface', () => {
