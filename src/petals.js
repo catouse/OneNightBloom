@@ -151,6 +151,16 @@ function section(p, v) {
     p.hook * 3.7 * smooth(0.82, 1, v) +
     (1.28 - p.recurved) * p.reflex * distal
   const budAngle = (0.74 - 0.085 * p.j) * cos(PI * v) - 0.098 - (3 - p.j) * 0.019
+  // Short stretches of thin margin roll independently. The deepest nick
+  // sits inside a curl, so its two shoulders turn under at different rates.
+  function lip(side) {
+    const u = v - (0.62 + 0.26 * sin(p.phase * 3 + side * 2.3))
+    const curl =
+      smooth(0.31, 0.51, v) *
+      smooth(1, 0.91, v) *
+      (0.68 * Math.exp(-u * u * (102 + 61 * p.skew)) + 0.32 * smooth(-0.33, 1, cos(31 * v + side * p.phase)))
+    return { curl, nick: curl * (0.024 + 0.049 * smooth(0.023, 0, Math.abs(u))) }
+  }
   return {
     v,
     s,
@@ -172,7 +182,9 @@ function section(p, v) {
     give: smooth(0.42, 0.97, v) * (0.63 + 0.37 * sin(6 * v + p.phase)),
     basal: 1 - smooth(0.36, 0.6, v),
     outer: smooth(0.6, 0.81, v),
-    nick: 0.098 * smooth(0.049, 0, Math.abs(p.notch - v)) + 0.18 * smooth(0.026, 0, Math.abs(p.split - v)),
+    leftLip: p.j ? lip(-1) : null,
+    rightLip: p.j ? lip(1) : null,
+    nick: 0.091 * smooth(0.049, 0, Math.abs(p.notch - v)) + 0.134 * smooth(0.026, 0, Math.abs(p.split - v)),
   }
 }
 
@@ -219,10 +231,12 @@ export function fold(p, line, x) {
   const { phase, twist } = p
   const { v, half } = line
   const edge = Math.abs(x)
+  const lip = x < 0 ? line.leftLip : line.rightLip
+  const foldBack = lip ? lip.curl * edge ** 6 : 0
   const wave = 0.043 * sin(19 * v + 4 * x + phase) + 0.021 * sin(33 * v + x * 6 + phase)
   const ripple = 0.017 * sin(x * 18 + 4 * v + phase) + 0.026 * sin(x * 10 + phase + v)
   const rolled = (line.curl + 0.35 * line.arch * p.flare) * Math.max(0, x * p.flank) ** 3
-  const nick = line.nick * Math.max(0, -x * p.flank) ** 6
+  const nick = line.nick * Math.max(0, -x * p.flank) ** 6 + (lip ? lip.nick * edge ** 6 : 0)
   const bias = (p.bias * (0.85 + 0.53 * sin(7 * v + phase)) + p.lean * line.tip * 0.44) * x
   const across = half * x * (1 + bias + wave * edge * v - rolled * 0.43 - nick)
   // The reserve length is in shallow accordion folds. The midrib stays stiff.
@@ -238,7 +252,8 @@ export function fold(p, line, x) {
     half *
     (0.175 * x * x +
       (twist * v + line.tip * 0.74 * p.lean) * x +
-      ripple +
+      ripple * (p.j ? 1 - 0.78 * smooth(0.1, 0.34, edge) : 1) +
+      foldBack * (0.081 * p.flank * x + 0.039 * sin(71 * v + 4 * phase)) +
       (wave + 0.016 * sin(48 * v + 5 * x - phase)) * edge ** 3 +
       line.give * p.skew * (0.21 * x + 0.12 * x * x) +
       rolled * (p.bias > 0 ? 1 : -1) +
@@ -266,7 +281,7 @@ export function trace(p, age, flex, lines, visit, last = lines.length - 1) {
   const size = ((0.72 + 0.128 * swelling + 0.152 * open) * p.len) / (lines.length - 1)
   let r = 1.17 - 0.177 * p.j,
     z = -0.88 + p.j * 0.27
-  const row = { open, flank: p.flank, leftBend: 0, rightBend: 0, leftDrag: 0, rightDrag: 0 }
+  const row = { open, flank: p.flank, crimp: 0, leftBend: 0, rightBend: 0, leftDrag: 0, rightDrag: 0 }
   const sag = (p.sag || 0) * open
   // The margins hang first. The supporting rib relaxes only once
   // longitudinal growth slows and the tip is no longer under tension.
@@ -302,6 +317,7 @@ export function trace(p, age, flex, lines, visit, last = lines.length - 1) {
     row.crease = crease * l.shoulder
     if (margin) {
       const mid = 1 - l.basal - l.outer
+      row.crimp = margin[0].crimp * l.basal + margin[1].crimp * mid + margin[2].crimp * l.outer
       row.leftBend = margin[0].left * l.basal + margin[1].left * mid + margin[2].left * l.outer
       row.rightBend = margin[0].right * l.basal + margin[1].right * mid + margin[2].right * l.outer
       row.leftDrag = margin[0].leftDrag * l.basal + margin[1].leftDrag * mid + margin[2].leftDrag * l.outer
@@ -375,7 +391,7 @@ export function vertex(row, across, height, out, pleat = 0, taut = tension(row, 
   let w = across * row.width * (1 + 0.38 * row.strain * across + row.billow * side * 0.27)
   const overlap = smooth(0.44, 1.31, Math.abs(w) * (w < 0 ? row.left : row.right))
   w *= 1 - 0.168 * overlap
-  const slack = pleat * (1 - 0.84 * taut)
+  const slack = pleat * (1 - 0.84 * taut + row.crimp * ridge * 4.6)
   const buckle = w * side * (0.56 * row.billow + row.crease * (1.82 * ridge * ridge - 0.4))
   const natural =
     (height + slack) * row.width +
@@ -439,6 +455,7 @@ export function canopy(seed) {
         velocity: 0,
         held: 0,
         crease: 0,
+        crimp: 0,
         compression: 0,
         speed: 0,
         shear: 0,
@@ -469,7 +486,7 @@ function peel(petal, peer, age) {
   const chord = offset ** 2 + petal.chord * petal.arm * peer.arm
   for (let i = 0; i < petal.margin.length; i++) {
     const m = petal.margin[i]
-    if (m.slipped && !m.velocity && !m.held && !m.compression && !m.speed && !m.shear) continue
+    if (m.slipped && !m.velocity && !m.held && !m.compression && !m.speed && !m.shear && !m.crimp) continue
     let load = 0,
       squeeze = 0
     if (!m.slipped) {
@@ -501,6 +518,11 @@ function peel(petal, peer, age) {
     if (m.slipped && Math.abs(m.held) + Math.abs(m.velocity) < 1e-6) m.velocity = m.held = 0
     m.speed += (108 * (squeeze + 0.64 * load - m.compression) - 7.4 * m.speed) / FPS
     m.compression += m.speed / FPS
+    // The buckled tissue recovers more slowly than the edge springs
+    // apart. Only the smaller plastic crease survives that relaxation.
+    const strain = Math.max(0, m.compression) + 0.47 * Math.abs(m.shear)
+    m.crimp += (strain - m.crimp) * ((strain > m.crimp ? 3.8 : 0.48 + 0.24 * petal.flare) / FPS)
+    if (m.slipped && m.crimp < 0.00001) m.crimp = 0
     if (m.slipped) {
       m.shear *= 0.83
       if (Math.abs(m.shear) < 1e-6) m.shear = 0
@@ -600,7 +622,7 @@ export function bendPetals(f, p, drops) {
       still &&
       (Math.abs(petal.speed) > 0.00002 ||
         Math.abs(petal.tipSpeed) > 0.006 ||
-        petal.margin.some((m) => m.velocity || m.speed || m.shear))
+        petal.margin.some((m) => m.velocity || m.speed || m.shear || m.crimp))
     )
       still = false
   }

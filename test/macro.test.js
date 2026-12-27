@@ -11,6 +11,7 @@ import { createFlower } from '../src/flower.js'
 import { createMoth, createPollen } from '../src/moth.js'
 import { courtyard } from '../src/courtyard.js'
 import { lighting, contactShadows } from '../src/optics.js'
+import { dewPass } from '../src/droplets.js'
 import { MICRO_CASTERS } from '../src/geometry.js'
 import { tissueMap } from '../src/tissue.js'
 import { shutter } from '../src/shutter.js'
@@ -489,12 +490,13 @@ test('the canopy moves with wind while light and reflections stay in garden spac
   assert.deepEqual(field.foliage.value, reflected)
 })
 
-function visit() {
+function visit(field) {
   const scene = new T.Scene(),
     tex = new T.Texture(),
     night = new Night()
-  const maps = { silk: tex, pollen: tex, wings: tex, fur: tex }
-  const flowers = [false, true].map((second) => createFlower(scene, maps, second, 528, { reserve() {}, put() {} }))
+  const maps = { silk: tex, pollen: tex, wings: tex, fur: tex, field }
+  const dew = field ? dewPass(field) : { reserve() {}, put() {} }
+  const flowers = [false, true].map((second) => createFlower(scene, maps, second, 528, dew))
   const moth = createMoth(scene, maps, 528, flowers)
   const at = (t) => {
     const w = night.seek(Math.round(t * FPS)),
@@ -505,6 +507,65 @@ function visit() {
   }
   return { at, flowers, moth, night }
 }
+
+test('the hovering shadow follows each flexed wing and all six feet, including withdrawal', () => {
+  const { at, flowers, moth, night } = visit(courtyard(new T.Texture()))
+  const shader = { ...T.ShaderLib.standard, uniforms: {} }
+  flowers[0].petals.model.material.onBeforeCompile(shader)
+  const { foot, wingTip, wingWidth, skyAxis, toMoth, thorax } = shader.uniforms
+  const legs = moth.group.children.filter((o) => o.geometry?.parameters?.heightSegments === 21)
+  assert.equal(legs.length, 6)
+  assert.ok(legs.every((leg) => leg.castShadow))
+  const world = (v) => v.clone().applyMatrix3(toMoth.value.clone().transpose()).add(thorax.value)
+  const p = at(72.3)
+  assert.ok(Math.abs(skyAxis.value.length() - 1) < 1e-8)
+  assert.ok(thorax.value.distanceTo(p.moth.pos) < 1e-8)
+  const tips = wingTip.value.map((v) => v.clone())
+  const widths = wingWidth.value.slice()
+  at(72.47)
+  assert.ok(tips.every((v, i) => v.distanceTo(wingTip.value[i]) > 0.04))
+  assert.ok(widths.some((r, i) => Math.abs(r - wingWidth.value[i]) > 0.05))
+  const landed = at(76)
+  const sites = foot.value.map(world)
+  for (const [i, site] of sites.entries())
+    assert.ok(site.distanceTo(inFlower(landed.flowers[0], flowers[0].holds[i])) < 1e-7)
+  night.act('wind')
+  at(79)
+  assert.ok(foot.value.every((v, i) => world(v).distanceTo(sites[i]) > 1))
+  at(72.3)
+  assert.deepEqual(tips, wingTip.value)
+  assert.deepEqual(widths, wingWidth.value)
+})
+
+test('corolla light on the moving coat comes from the nearer white blades and fades in open air', () => {
+  const field = courtyard(new T.Texture())
+  const { at, moth, flowers } = visit(field)
+  const shader = { ...T.ShaderLib.standard, uniforms: {} }
+  moth.group.getObjectByName('Guard hairs').material.onBeforeCompile(shader)
+  const { petalTint, petalSource, lantern } = shader.uniforms
+  assert.equal(lantern, field.lantern)
+  at(50)
+  const distant = petalTint.value.length()
+  const first = at(76)
+  const tint = petalTint.value.clone()
+  const source = petalSource.value.clone()
+  assert.ok(tint.length() > 0.08 && tint.length() > 4 * distant && tint.x > tint.z)
+  assert.ok(source.distanceTo(first.flowers[0].pos) < 7)
+  at(86)
+  assert.equal(petalTint.value.length(), 0)
+  const second = at(106)
+  assert.ok(petalTint.value.length() > 0.08)
+  assert.ok(petalSource.value.distanceTo(second.flowers[1].pos) < 6)
+  at(76)
+  assert.deepEqual(petalTint.value, tint)
+  assert.deepEqual(petalSource.value, source)
+  // Recolour only the sampled petals. The warm return follows the pigment.
+  const { model, reflectors } = flowers[0].petals
+  for (const { center } of reflectors) model.geometry.attributes.color.setXYZ(center, 0, 1, 0)
+  at(76)
+  assert.equal(petalTint.value.x + petalTint.value.z, 0)
+  assert.ok(petalTint.value.y > 0)
+})
 
 test('loaded guard tips read as tapered supports at the two contacts and recover on rewind', () => {
   const { night, at, moth } = visit()
@@ -543,6 +604,71 @@ test('loaded guard tips read as tapered supports at the two contacts and recover
   }
   at(72)
   assert.deepEqual(fibre.array, dry)
+})
+
+test('down shares deep loads and keeps traces as four contact shadows release independently', () => {
+  const { at, moth, night } = visit()
+  const { fibre, color } = moth.group.getObjectByName('Guard hairs').geometry.attributes
+  const clean = color.array.slice()
+  function down() {
+    let loaded = 0,
+      stained = 0
+    for (let k = 0; k < fibre.count; k += shaftVertices) {
+      if (fibre.getX(k) <= 0.3) continue
+      const tip = k + shaftVertices - 1
+      if (fibre.getZ(tip) > 0) {
+        assert.ok(fibre.getZ(tip) < 1)
+        loaded++
+      }
+      if (color.getX(tip) !== clean[3 * tip]) stained++
+    }
+    return { loaded, stained }
+  }
+  at(81)
+  assert.deepEqual(down(), { loaded: 0, stained: 0 })
+  at(84)
+  const carried = down()
+  assert.ok(carried.loaded > 0 && !carried.stained)
+  const t = (night.seek(110 * FPS).pollen[0].deposited + 3) / FPS
+  const p = at(t)
+  const { pressure, load } = p.grips[0]
+  assert.equal(pressure.length, 4)
+  assert.ok(Math.min(...pressure) > 0 && Math.min(...pressure) < load && load < 1)
+  const scene = new T.Scene()
+  const draw = createPollen(scene, night.seed)
+  const shader = { uniforms: {}, vertexShader: '', fragmentShader: '' }
+  scene.children[0].children[1].children[0].material.onBeforeCompile(shader)
+  draw(p, night.world)
+  const holds = shader.uniforms.holds.value.image.data
+  const shadows = pressure.map((_, i) => holds[4 * i + 3])
+  assert.ok(shadows.every((s) => s > 0 && s < 1))
+  // Releasing one tip must not lighten the other three contacts.
+  pressure[2] = 0
+  draw(p, night.world)
+  shadows[2] = 0
+  assert.deepEqual(pressure.map((_, i) => holds[4 * i + 3]), shadows)
+  at(113)
+  assert.ok(down().loaded < carried.loaded && down().stained > 0)
+  at(84)
+  assert.deepEqual(down(), carried)
+  assert.deepEqual(color.array, clean)
+})
+
+test('the wet lobe clears both a compressed grain and a grain carried on the far side', () => {
+  const { at, flowers, night } = visit()
+  const ray = new T.Raycaster()
+  for (const t of [105.2, 105.3, 105.4, 105.75, 106, 106.25]) {
+    const p = at(t)
+    const core = flowers[1].core
+    core.updateWorldMatrix(true, true)
+    for (const i of [0, 17]) {
+      const shot = framing('pollen', p, night.world, 16 / 9, null, null, i)
+      const axis = V().setFromSphericalCoords(1, Math.PI / 2 - shot.pitch, shot.yaw)
+      ray.set(shot.center.clone().addScaledVector(axis, shot.distance), axis.negate())
+      ray.far = shot.distance - 0.91 * night.world.pollen[i].radius
+      assert.ok(!ray.intersectObject(core, true).some(visibleHit), 'grain ' + (i + 1) + ' at ' + t)
+    }
+  }
 })
 
 test('a recovering guard clears the deposited grain after a gust during pickup, even between ticks', () => {

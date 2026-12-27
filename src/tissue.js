@@ -206,6 +206,30 @@ export function ribs(petals) {
   return tex
 }
 
+// The raised vascular bundles carry the load while the softer tissue on
+// either side gathers. Integrate the actual branching map over a mesh cell
+// once, before animation. The two shoulders displace as much as the ridge.
+export function veinFolds({ image: { width, height, data } }) {
+  const kernel = Float32Array.from({ length: 33 }, (_, i) => {
+    const x = (i - 16) / 5
+    return ((1 - x * x) * Math.exp(-0.5 * x * x)) / 255
+  })
+  return (id, u, v) => {
+    const x = Math.round(u * (width - 1)),
+      y = Math.round(v * (height - 1))
+    let relief = 0
+    for (let j = -2; j <= 2; j++) {
+      const row = width * (id * height + clamp(y + 3 * j, 0, height - 1))
+      let sum = 0
+      for (let i = Math.max(0, x - 16); i <= Math.min(width - 1, x + 16); i++)
+        sum += data[row + i] * kernel[16 + i - x]
+      relief += (3 - Math.abs(j)) * sum
+    }
+    // Keep the water-bearing midrib and its two slope samples intact.
+    return Math.tanh(relief / 16) * smooth(0.051, 0.16, Math.abs(u - 0.5)) * smooth(0.11, 0.36, v)
+  }
+}
+
 // Water pools in small, ragged islands. A single byte represents dry scars
 // below neutral and water-filled patches above it. Generate once in material
 // coordinates, independently of the pixel density of a particular shot.
@@ -322,8 +346,7 @@ const lightThrough = T.ShaderChunk.lights_fragment_begin.replaceAll('getShadow('
    RE_Direct( directLight,`
 )
 
-export function petalMaterial(silk, dew, petals, exchange, trail) {
-  const vascular = ribs(petals)
+export function petalMaterial(silk, dew, petals, exchange, trail, vascular) {
   const moisture = cuticle(petals)
   const material = new T.MeshStandardMaterial({
     map: silk,
@@ -419,21 +442,23 @@ export function petalMaterial(silk, dew, petals, exchange, trail) {
         }
         float bruise = smoothstep(.14,.9,-pocket);
         float border = min(vSkin.w,1.-vSkin.w)*sqrt(max(.01,sin(3.14159*v)));
-        float membrane = (1.-smoothstep(.002,.024+.012*cell.y,border))*smoothstep(.1,.52,v);
+        // A curled lip exposes little windows of thin tissue between bundles.
+        float pane = smoothstep(.18,.85,vSkin.y+.36*pocket-.53*rib+.27*(cell.y-.5));
+        float membrane = (1.-smoothstep(.001,.012+.048*pane+.008*cell.y,border))*smoothstep(.1,.52,v);
         float wet = clamp(vSkin.y*.83+.11*vein.g+.07*rib+.21*(cell.y-.5)+.48*water-.43*bruise-.06*tension*lip+.52*film,0.,1.);
         float dry = smoothstep(.54,.97,lip)*(1.-smoothstep(.04,.46,wet));
-        float relief = bumpScale*.56*fibre.r+.073*rib+.051*vein.g+.018*vein.r
+        float relief = bumpScale*.42*fibre.r+(.047+.031*(1.-tension))*rib+.043*vein.g+.018*vein.r
           + (.009+.014*dry)*(1.-.53*film)*cell.x + (1.-tension)*.022*vein.g+.012*pocket+.009*film;
         vec3 bedNormal=normal;
         normal = perturbNormalArb(-vViewPosition,normal,vec2(dFdx(relief),dFdy(relief)),faceDirection);
         float wall = vSkin.z * (.9 + .87*base - .35*lip + .38*rib + .32*vein.r + .12*cell.x)
-          * (1.-.55*membrane)*(1.-.39*water)*(1.-.27*film) / (1.+.38*tension);
+          * (1.-(.29+.45*pane)*membrane)*(1.-.39*water)*(1.-.27*film) / (1.+.38*tension);
         vec3 filterColor = exp(-wall * vec3(.68,.78,1.01));
         float blemish = smoothstep(.85,.98,cell.y) * smoothstep(.28,1.,vTissue.x);
         diffuseColor.rgb *= 1. + (.078+.094*detail)*(cell.y-.5)+(.057+.135*detail)*(cell.x-.65)-.124*water;
         diffuseColor.rgb *= 1.+.175*vein.g-vec3(.235,.233,.28)*vein.r
           -vec3(.13,.106,.16)*rib-vec3(.052,.139,.24)*(blemish+.68*dry)-vec3(.128,.27,.37)*bruise;
-        roughnessFactor=clamp(.74-.29*wet+.19*(cell.y-.5)-.051*rib-.17*water+.075*dry-.31*film,.17,.84);
+        roughnessFactor=clamp(.77-.24*wet+.19*(cell.y-.5)-.051*rib-.25*water+.075*dry-.34*film,.17,.86);
         vec3 through = vec3(0.);
         vec3 scatter = vec3(0.);
       `
@@ -462,7 +487,7 @@ export function petalMaterial(silk, dew, petals, exchange, trail) {
         vec3 sky=(moon+.75*rimGlow+lantern)*vPath.z;
         vec3 milk = diffuseColor.rgb*(scatter*.65+sky*(.14+.12*wet))*
           (.018+.059*(1.-filterColor))*(.74+.36*wet);
-        vec3 sheen = edge*ambient*(.17+.39*wet)+(.044+.082*wet)*lip*through*filterColor;
+        vec3 sheen = edge*ambient*(.09+.29*wet)+(.023+.078*wet)*lip*through*filterColor;
         vec3 lit = outgoingLight*vec3(1.02,1.035,1.07) + transmission + milk + sheen + leaf;
         lit *= .63+.37*pass;
         outgoingLight = lit*(1.-press*vec3(.34,.34,.3)) + (bounce+bleed)*(1.-.32*press);
@@ -477,7 +502,8 @@ export function petalMaterial(silk, dew, petals, exchange, trail) {
         // track. Its broken margins catch the sky when viewed edge-on.
         outgoingLight *= 1.-vec3(.245,.201,.154)*film;
         outgoingLight += sky*(.027+.062*edge)*film*(1.-film)*wet;
-        float thin = .125*filterColor.g*(.28+.64*lip+.27*length(through))+.118*membrane+.117*water+.072*film;
+        float thin = .125*filterColor.g*(.28+.64*lip+.27*length(through))+
+          (.054+.17*pane)*membrane+.117*water+.072*film;
         diffuseColor.a = 1. - clamp(thin,.009,.32)*(1.-clamp(press,0.,1.));
         #include <opaque_fragment>
       `

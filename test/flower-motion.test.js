@@ -8,7 +8,51 @@ import { bladePose, leafPhase, receiver } from '../src/blade.js'
 import { dewPass } from '../src/droplets.js'
 import { courtyard } from '../src/courtyard.js'
 import { framing } from '../src/camera.js'
-import { cuticle, ribs, wetTrack } from '../src/tissue.js'
+import { cuticle, ribs, veinFolds, wetTrack } from '../src/tissue.js'
+
+test('a fork in the vascular map raises both ridges, preserving the water channel and the next blade', () => {
+  const map = ribs(new Night().world.blooms[0].petals.slice(13, 15))
+  const { data, width, height } = map.image
+  data.fill(0)
+  const fold = veinFolds(map)
+  const at = (x, y) => fold(0, x / (width - 1), y / (height - 1))
+  for (let y = 0; y < height; y++) {
+    const branch = 28 + Math.round(0.25 * Math.max(0, y - 142))
+    for (const x of [28, branch, 80]) data[y * width + x] = 255
+  }
+  assert.ok(at(28, 142) > 0.4 && at(28, 230) > 0.4)
+  assert.ok(at(50, 230) > 0.4 && at(40, 230) < 0)
+  assert.equal(at(50, 142), 0)
+  for (const u of [0.45, 0.5, 0.55]) assert.ok(fold(0, u, 0.65) === 0)
+  assert.equal(fold(1, 0.18, 0.65), 0)
+})
+
+test('a gathered edge relaxes behind the release front but retains the imprint of the seam', () => {
+  const night = new Night()
+  const at = (t) => night.seek(t * FPS).blooms[0].petals[16]
+  const blade = at(39)
+  const freed = { ...blade.margin[1] }
+  assert.ok(freed.slipped && freed.crimp > 0.03 && Math.abs(freed.compression) < 0.002)
+  const rows = sections(blade)
+  const sampleRim = (p, x) => {
+    const point = V()
+    trace(p, 39, p.flex, rows, (i, l, row) => {
+      if (i !== 26) return
+      const { across, height, pleat } = fold(p, l, x)
+      vertex(row, across, height, point, pleat)
+    })
+    return point
+  }
+  const flat = { ...blade, margin: blade.margin.map((m) => ({ ...m, crimp: 0 })) }
+  const side = blade.flank * 0.74
+  assert.ok(sampleRim(blade, side).distanceTo(sampleRim(flat, side)) > 0.0005)
+  assert.deepEqual(sampleRim(blade, -side), sampleRim(flat, -side))
+  const later = at(44).margin[1]
+  assert.ok(later.crimp < freed.crimp * 0.12 && later.crimp > 0)
+  assert.equal(at(70).margin[1].crimp, 0)
+  assert.equal(at(70).margin[1].crease, freed.crease)
+  assert.deepEqual(at(39).margin[1], freed)
+})
 
 test('each blade carries its own vessels and moisture as slack is taken up and restored on rewind', () => {
   const n = new Night()

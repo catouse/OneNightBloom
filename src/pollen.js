@@ -10,6 +10,7 @@ import {
   STIGMA_OFFSET,
   TAU,
   V,
+  clamp,
   inFlower,
   onMoth,
   random,
@@ -145,6 +146,32 @@ function surfaceNormal(g, out) {
   return out.normalize()
 }
 
+// Signed gap along the normal to the ellipsoid under the papillae.
+function lobeGap(local, normal) {
+  const d = local.clone().sub(lobe)
+  normal.copy(d).divide(LOBE).divide(LOBE).normalize()
+  return d.dot(normal) * (1 - 1 / Math.max(0.001, d.divide(LOBE).length()))
+}
+
+// A protruding grain presses back into the soft tuft as it reaches the
+// lobe. Resolve this while the grain is still carried, before wetting.
+function cushion(grains, flower, moth) {
+  const scale = flower.scale * flower.core
+  const inverse = flower.q.clone().invert()
+  const toCoat = moth.q.clone().invert().multiply(flower.q)
+  const normal = V()
+  for (const g of grains) {
+    if (g.place !== 'coat') continue
+    const local = onMoth(moth, g.local).sub(flower.pos).applyQuaternion(inverse).divideScalar(scale)
+    const press = 0.83 * g.radius - scale * lobeGap(local, normal)
+    if (press <= 0) continue
+    // The socket itself gives way. Only motion relative to it rolls the shell.
+    normal.applyQuaternion(toCoat).multiplyScalar(press)
+    g.local.add(normal)
+    slides[g.id - 1].add(normal)
+  }
+}
+
 // Project the last little roll onto the receiving surface. The coat holds
 // the grain in its nap; the wet lobe pushes back as the papillae compress.
 function adhere(g, local, receiving, scale) {
@@ -152,11 +179,16 @@ function adhere(g, local, receiving, scale) {
   const radius = g.radius / scale
   let seat = 0
   if (receiving) {
-    const d = local.clone().sub(lobe)
-    normal.copy(d).divide(LOBE).divide(LOBE).normalize()
-    const gap = d.dot(normal) * (1 - 1 / Math.max(0.001, d.clone().divide(LOBE).length()))
-    seat = 0.83 * radius + 0.009 - gap
-  } else normal.multiply(coatGradient).normalize()
+    seat = 0.83 * radius + 0.009 - lobeGap(local, normal)
+  } else {
+    normal.multiply(coatGradient).normalize()
+    // The guard tips are still flattened onto the anther here. Store the
+    // local packing depth, letting the tufts open up only on withdrawal.
+    const density = fibers(local)
+    const crush = clamp((fiberHeight(density) - coatDistance(local)) / (4 * radius))
+    g.burial = smooth(0.19, 0.81, 0.48 * (1 - g.patch) + 0.26 * (1 - density) + 0.26 * crush)
+    g.recovery = 0
+  }
   const slide = (receiving ? -0.36 : 0.25) * (0.68 + g.tack * 0.53)
   const tangent = V(1, -0.04, -0.22).projectOnPlane(normal).normalize()
   g.roll = tangent.multiplyScalar(slide * radius).addScaledVector(normal, seat)
@@ -295,8 +327,42 @@ const hold = (g) => 0.16 + fibers(g.local) * 0.52 + 0.23 * g.tack
 // Scratch indexed by the stable grain IDs. Only the final displacement of
 // a step counts, never the intermediate corrections of the packing solver.
 const slides = Array.from({ length: GRAINS }, () => V())
+const shifts = Array.from({ length: GRAINS }, () => V())
 const turns = Array.from({ length: GRAINS }, () => V())
 const rotation = new Quaternion()
+
+// The nap springs back at different rates on neighbouring parts of the
+// thorax. An oily bridge pulls on both grains during this short rearrangement.
+// Accumulate first so a pair doesn't depend on which end was visited first.
+function gather(grains, support) {
+  if (support >= 1) return false
+  const moving = grains.filter((g) => g.place === 'coat' && g.recovery < 1)
+  if (!moving.length) return false
+  const axis = V()
+  for (const g of moving) shifts[g.id - 1].set(0, 0, 0)
+  for (let i = 0; i < moving.length; i++) {
+    const g = moving[i]
+    const shift = shifts[g.id - 1]
+    const lift = Math.min(1 - g.recovery, ((1 - support) * (0.53 + 0.74 * g.patch)) / FPS)
+    const amount = smooth(0, 1, g.recovery + lift) - smooth(0, 1, g.recovery)
+    shift.addScaledVector(surfaceNormal(g, axis), amount * g.radius * (1.22 - 1.64 * g.burial))
+    g.recovery += lift
+    for (let k = 0; k < i; k++) {
+      const peer = moving[k]
+      const d = axis.subVectors(peer.local, g.local).length()
+      // A shared tuft draws the grains together just before their oil
+      // films meet. Leave room for the two exines.
+      const gap = d - g.radius - peer.radius
+      if (gap < 0.002 || gap > 0.014) continue
+      const pull = (gap - 0.002) * smooth(0.014, 0.005, gap) * Math.sqrt(g.tack * peer.tack)
+      axis.multiplyScalar((pull * (1 - support) * 7.8) / (FPS * d))
+      shift.addScaledVector(axis, 1 - 0.56 * g.burial)
+      shifts[peer.id - 1].addScaledVector(axis, 0.56 * peer.burial - 1)
+    }
+  }
+  for (const g of moving) g.local.add(shifts[g.id - 1])
+  return true
+}
 
 function contactScale(p, g) {
   if (g.place === 'coat') return 1
@@ -404,7 +470,8 @@ export function carry(w, p) {
     const age = (w.step - g.picked) / FPS
     const grip = hold(g)
     const flow = wind * (1 - p.moth.support * 0.86)
-    const lift = flow * (1.38 - grip) * (0.016 / g.radius) * (1.54 - g.tack)
+    const exposed = g.recovery ? (1 - g.burial) * g.recovery : 0
+    const lift = flow * (1 + 0.11 * exposed) * (1.38 - grip) * (0.016 / g.radius) * (1.54 - g.tack)
     g.shear = Math.max(0, g.shear + (lift - grip * 0.78) / FPS)
     if (age < 0.12) continue
     const friction = drag ? (drag.get(g) ?? grip) : grip
@@ -426,6 +493,8 @@ export function carry(w, p) {
       g.local.copy(onMoth(p.moth, g.local))
     }
   }
-  if (p.moth.support > 0.7 || wind > 0.03) keepApart(w.pollen, p)
+  const settling = gather(w.pollen, p.moth.support)
+  if (p.flowers[1].visitor) cushion(w.pollen, p.flowers[1], p.moth)
+  if (settling || p.moth.support > 0.7 || wind > 0.03) keepApart(w.pollen, p)
   rollContacts(w.pollen, p)
 }

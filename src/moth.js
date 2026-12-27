@@ -8,6 +8,7 @@ import { pollenkitt } from './pollenkitt.js'
 import { proboscisPoint, proboscisRadius } from './proboscis.js'
 import { coat } from './coat.js'
 import { wings } from './wings.js'
+import { visitLight } from './visit-light.js'
 import { antenna, root, tip } from './scent.js'
 import { combine, dynamicTube, ellipsoid, instance, instances, mesh, surface, tube } from './geometry.js'
 
@@ -23,7 +24,7 @@ const chitin = new T.MeshStandardMaterial({
 })
 
 // Each section has a continuous shell and short, swept three-dimensional scales.
-function velvet(parent, head, rng, fur, fine) {
+function velvet(parent, head, rng, fur, fine, exchange) {
   const hairs = []
   const abdomen = new T.Group()
   abdomen.name = 'Abdomen'
@@ -192,6 +193,7 @@ function velvet(parent, head, rng, fur, fine) {
         .addScaledVector(fork, sign * (0.005 + 0.014 * down()) + 0.008 * curl)
       hairs.push({
         root: foot,
+        guard: i,
         n,
         tip: end,
         col: col.clone().multiplyScalar(0.75 + 0.49 * down()),
@@ -203,7 +205,9 @@ function velvet(parent, head, rng, fur, fine) {
       })
     }
   }
-  const bend = coat(parent, hairs, scaleMat)
+  exchange?.warm(skinMat)
+  exchange?.warm(scaleMat)
+  const bend = coat(parent, hairs, scaleMat, exchange)
   return (p, w) => {
     const feed = p.moth.support * p.moth.reach
     const pump = feed * (0.012 + 0.021 * sin(p.t * 6.75 + 0.38 * sin(p.t * 2.75)))
@@ -214,6 +218,11 @@ function velvet(parent, head, rng, fur, fine) {
     abdomen.position.set(-0.54 * abdomen.scale.x, 0, 0).applyQuaternion(abdomen.quaternion)
     abdomen.position.x += 0.54
     abdomen.position.y += 0.24 * pump
+    exchange?.shade.tail.value
+      .set(3.13, -0.52, 0)
+      .multiply(abdomen.scale)
+      .applyQuaternion(abdomen.quaternion)
+      .add(abdomen.position)
     bend(p, w)
   }
 }
@@ -265,7 +274,7 @@ function feelers(group) {
   }
 }
 
-function legs(group, flowers, fine) {
+function legs(group, flowers, fine, shadow) {
   const parts = []
   const hook = tube(
     [V(), V(0.019, 0.022, 0), V(0.015, 0.048, 0), V(-0.003, 0.057, 0)],
@@ -304,6 +313,7 @@ function legs(group, flowers, fine) {
       const knee = V(-0.97 + j * 0.92 + (j === 1 ? 0.16 : 0), -0.69, 0.69 * s)
       const flying = j === 0 ? V(-0.95, -0.84, 0.5 * s) : V(-0.57 + j * 1.095, -1.23 + 0.14 * j, 0.67 * s)
       const update = dynamicTube(group, 21, (u) => widths[Math.round(u * 21)], chitin, 8)
+      update.mesh.castShadow = true
       update.mesh.geometry.setAttribute('color', rings)
       const cap = ellipsoid(group, umber, knee, V(0.042, 0.049, 0.042))
       parts.push({ root, knee, flying, side: s, update, cap })
@@ -346,6 +356,8 @@ function legs(group, flowers, fine) {
       joint.y += step * 0.036
       joint.x -= step * 0.019
       tarsus.z += side * step * 0.022
+      shadow?.joint.value[i].copy(joint)
+      shadow?.foot.value[i].copy(paw)
       for (let j = 0; j <= 7; j++) {
         const u = j / 7,
           bow = sin(PI * u)
@@ -439,11 +451,12 @@ export function createMoth(scene, maps, seed, flowers) {
   const head = new T.Group()
   head.name = 'Head'
   group.add(head)
-  const breathe = velvet(group, head, random(seed + 49), maps.fur, fine)
+  const exchange = maps.field && visitLight(flowers, maps.field)
+  const breathe = velvet(group, head, random(seed + 49), maps.fur, fine, exchange)
   const reflect = eyes(head, maps.field, fine)
   const sweep = feelers(head)
-  const flap = wings(group, maps.wings, fine)
-  const grip = legs(group, flowers, fine)
+  const flap = wings(group, maps.wings, fine, exchange?.shade)
+  const grip = legs(group, flowers, fine, exchange?.shade)
   const feed = tongue(group, fine)
   return {
     group,
@@ -455,6 +468,7 @@ export function createMoth(scene, maps, seed, flowers) {
       const m = p.moth
       group.position.copy(m.pos)
       group.quaternion.copy(m.q)
+      exchange?.update(p)
       head.quaternion.copy(m.head)
       head.position.copy(NECK).applyQuaternion(m.head).negate().add(NECK)
       feed(m)

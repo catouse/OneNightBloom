@@ -118,7 +118,7 @@ function silkLight(shader, sensor) {
 
 // Only the ventral patch needs flexible shafts. The root never moves on the
 // thorax, and pressure bends the distal part more than the anchored base.
-export function coat(parent, hairs, material) {
+export function coat(parent, hairs, material, exchange) {
   const geometry = new T.BufferGeometry()
   const rest = new Float32Array(hairs.length * shaftVertices * 3)
   const normals = new Float32Array(rest.length)
@@ -216,6 +216,7 @@ export function coat(parent, hairs, material) {
   shaft.transparent = shaft.forceSinglePass = true
   shaft.onBeforeRender = (renderer) => renderer.getDrawingBufferSize(sensor)
   shaft.onBeforeCompile = (shader) => silkLight(shader, sensor)
+  exchange?.warm(shaft)
   const tuft = mesh(parent, geometry, shaft, false)
   tuft.name = 'Guard hairs'
   tuft.layers.enable(MICRO_CASTERS)
@@ -360,7 +361,7 @@ export function coat(parent, hairs, material) {
     let changedNormals = false,
       changedPositions = false
     for (let h = 0; h < hairs.length; h++) {
-      const { root, tip, n } = hairs[h]
+      const { root, tip, n, guard } = hairs[h]
       bent.copy(tip)
       if (touching) {
         local.subVectors(tip, organ).applyQuaternion(align)
@@ -399,34 +400,57 @@ export function coat(parent, hairs, material) {
       const rise = delta.subVectors(tip, root).dot(n)
       const crushed = delta.subVectors(tip, bent).dot(n)
       if (crushed > 0.66 * rise) bent.addScaledVector(n, crushed - 0.66 * rise)
-      const grain = bindings[h]
+      // A guard carries the grain. Finer hairs sharing its follicle trail
+      // behind and open to either side of a deeply seated grain. They do
+      // not create extra anchors or take over the guard's contact shadow.
+      const down = guard !== undefined
+      const grain = bindings[guard ?? h]
       let load = 0,
-        arc = 0
+        arc = 0,
+        reach = 0
       if (grain) {
         const place = grain.shed ?? grain.local
         const free = grain.deposited ?? grain.released
-        load = grain.load ?? (grain.shed ? 1 - smooth(0, 0.33, p.t - free / FPS) : 1)
+        const depth = grain.burial ?? 0
+        const elapsed = grain.shed ? p.t - free / FPS : 0
+        const release = 0.23 + 0.15 * depth + 0.035 * Math.sin(3.71 * (guard ?? h))
+        const gather = grain.recovery ? smooth(0, 0.76, grain.recovery) : 0
+        const share = down ? gather * smooth(0.09, 0.81, depth) * (0.74 + 0.22 * Math.sin(5.74 * h)) : 1
+        load = share * (grain.load ?? (1 - smooth(0, release, elapsed)))
+        if (share && elapsed > release && elapsed < release + 0.29) {
+          // Elastic overshoot after the wet tips separate. Use the instant
+          // of release, so jumping straight to a late frame gives the same bend.
+          const u = (elapsed - release) / 0.29
+          const recoil = share * 0.13 * Math.sin(Math.PI * 2 * u) * (1 - u) ** 2
+          bent.addScaledVector(delta.subVectors(tip, grain.shed), recoil)
+        }
         if (load > 0) {
           // The side of the socket is fixed even as the grain rolls. The
           // tines reach different heights on the flanks of the same grain.
           radial.subVectors(tip, grain.socket).projectOnPlane(n)
           if (radial.lengthSq() < 1e-10) radial.copy(hairs[h].width).projectOnPlane(n)
           radial.normalize()
-          arc = 1.48 + 0.28 * Math.sin(h * 2.39)
+          if (down) radial.applyAxisAngle(n, 0.54 * Math.sin(h * 2.18))
+          arc = 1.48 + 0.28 * Math.sin(h * 2.39) + gather * (0.54 * depth - 0.27)
+          reach = grain.radius * (down ? 1.31 : 1)
           grip
             .copy(place)
-            .addScaledVector(radial, Math.sin(arc) * grain.radius)
-            .addScaledVector(n, -Math.cos(arc) * grain.radius)
+            .addScaledVector(radial, Math.sin(arc) * reach)
+            .addScaledVector(n, -Math.cos(arc) * reach)
         }
       }
       // A fine ochre trace on a brushed scale belongs to that scale. It is
       // never a second grain and disappears on a rewind before contact.
-      const stain = Number(!!grain?.shed)
+      const stain = Number(!!grain?.shed && (!down || grain.burial > 0.61))
       if (stained[h] !== stain) {
         stained[h] = stain
         for (let j = 12; j < shaftVertices; j++) {
           const k = shaftVertices * h + j,
-            amount = stain * (j === shaftVertices - 1 ? 0.79 : lengths[j >> 2] > 0.84 ? 0.59 : 0.18)
+            amount =
+              stain *
+              (down ? 0.39 : 1) *
+              (0.82 + 0.18 * Math.cos(h * 2.1 + j)) *
+              (j === shaftVertices - 1 ? 0.86 : lengths[j >> 2] > 0.84 ? 0.64 : 0.18)
           tint.setXYZ(
             k,
             colors[3 * k] + amount * 0.8,
@@ -438,14 +462,18 @@ export function coat(parent, hairs, material) {
       }
       delta.subVectors(bent, tip)
       const moved = load > 0 || delta.lengthSq() > 0
-      if (load || grain?.shed) {
-        const bundle = (grips[grain.id - 1] ??= { stem: V(), sites: [], load })
+      if (!down && (load || grain?.shed)) {
+        const bundle = (grips[grain.id - 1] ??= { stem: V(), sites: [], pressure: [], load: 0 })
+        bundle.load = Math.max(bundle.load, load)
         // Keep the unloaded socket direction for the slower camera return.
         bundle.stem.add(point.subVectors(grain.shed ?? grain.local, root).normalize())
       }
       if (load) {
-        wrap(h, grain.shed ?? grain.local, grain.radius, arc, load)
-        grips[grain.id - 1].sites.push(onMoth(m, curve[last]))
+        wrap(h, grain.shed ?? grain.local, reach, arc, load)
+        if (!down) {
+          grips[grain.id - 1].sites.push(onMoth(m, curve[last]))
+          grips[grain.id - 1].pressure.push(load)
+        }
         changedNormals = true
       } else if (moved || deflected[h]) {
         const offset = h * shaftVertices * 3
@@ -465,11 +493,12 @@ export function coat(parent, hairs, material) {
       }
       if (moved || deflected[h]) changedPositions = true
       deflected[h] = Number(moved)
-      if (grain?.picked != null && load > 0) {
+      if (!down && grain?.picked != null && load > 0) {
         // As the pocket clears, a few fragments lodge against the moving
         // shaft. Its actual penultimate ring supports them during flight.
         const pickup = smooth(0, 0.22, p.t - grain.picked / FPS)
-        const r = grain.radius * (0.058 + 0.083 * grain.patch) * pickup * load
+        const r =
+          grain.radius * (0.092 + 0.082 * grain.patch) * pickup * load * (0.79 + 0.41 * Math.cos(h * 7.1))
         if (r > 0.0001) {
           const index = shaftVertices * h + 4 * (last - 1 - (h % 2)) + ((h + 1) % 4)
           point.fromBufferAttribute(position, index)
@@ -477,7 +506,7 @@ export function coat(parent, hairs, material) {
           instance(grit, grit.count++, point, r, r * 0.87, r, narrow)
         }
       }
-      if (stain) {
+      if (stain && !down) {
         // Attach flakes to a vertex of the recovering shaft, not the
         // empty socket in which the grain used to sit.
         const index = shaftVertices * h + 4 * (last - 1 - (h % 3)) + (h % 4)

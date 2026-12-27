@@ -7,6 +7,7 @@ import {
   ANTHER_OFFSET,
   STIGMA,
   STIGMA_OFFSET,
+  LOBE,
   eyeCenter,
   eyeAxis,
   headPoint,
@@ -86,7 +87,7 @@ function surfaceLock(hit) {
 
 // The default tracking shot follows the exposed lip. For grains deeper in
 // the cluster, lean sideways around nearby grains as the lens closes in.
-function clearNeighbors(shot, p, grains, target) {
+function clearNeighbors(shot, p, grains, target, lobe) {
   const close = smooth(6, 1.3, shot.distance)
   const m = p.moth
   const landing = m.supportTarget === 0 ? smooth(0.64, 0.94, m.support) : 0
@@ -120,6 +121,18 @@ function clearNeighbors(shot, p, grains, target) {
       .sub(shot.center)
       .normalize()
     axis.lerp(between, landing * smooth(0.15, 0.04, site.z)).normalize()
+  }
+  // A grain on the far side of the tuft can pass behind the wet lobe.
+  // Glide past its projected rim, including the height of the papillae.
+  const offset = shot.center.clone().sub(lobe)
+  const behind = -offset.dot(axis)
+  if (behind > 0 && behind < 0.44 && close) {
+    const f = p.flowers[1]
+    const r = offset.addScaledVector(axis, behind).length()
+    const width = offset.clone().normalize().applyQuaternion(f.q.clone().invert()).multiply(LOBE).length()
+    const rim = (width + 0.034) * f.scale * f.core + target.radius * 0.62
+    const shift = smooth(0, 0.065, behind) * smooth(0.44, 0.31, behind) * smooth(rim + 0.018, rim - 0.044, r)
+    axis.addScaledVector(offset, (close * shift * 0.42) / Math.max(0.047, r)).normalize()
   }
   shot.pitch = Math.asin(axis.y)
   shot.yaw = Math.atan2(axis.x, axis.z)
@@ -216,12 +229,12 @@ export function framing(mode, p, w, aspect, garden, dew, selected = 0, blooms) {
     shot.zoom = mix(clamp((0.029 * distance) / grain.radius, 1.62, 2.18), 1, smooth(1.56, 6.7, distance))
     const grip = p.grips?.[selected]
     const contact = frameGrip(shot, p, grip, grain)
-    if (selected) clearNeighbors(shot, p, w.pollen, grain)
     // Rack from the dehiscent lip to the coat to the wet lobe. Weight the
     // actual approach and withdrawal, not a scheduled arrival time.
     const face = -grain.radius * 0.72
     const lip = inFlower(p.flowers[0], ANTHER.clone().sub(ANTHER_OFFSET))
     const lobe = inFlower(p.flowers[1], STIGMA.clone().sub(STIGMA_OFFSET))
+    if (selected) clearNeighbors(shot, p, w.pollen, grain, lobe)
     const swept = pickup ? smooth(0, 0.83, p.t - pickup / FPS) : 0
     const atLip = mix(depthOffset(shot, lip) - 0.097, depthOffset(shot, chest), swept)
     const atLobe = depthOffset(shot, lobe) - 0.083 * p.flowers[1].scale

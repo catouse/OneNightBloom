@@ -301,7 +301,7 @@ export function exine(parent, count, seed) {
       const j = slot * 16 + 4 * i
       const gap = contactAxis.subVectors(site, center).length() / radius
       contactAxis.normalize().applyQuaternion(q).toArray(data, j)
-      data[j + 3] = smooth(0.36, 1, grip.load) * smooth(1.28, 1.02, gap)
+      data[j + 3] = smooth(0.36, 1, grip.pressure[i]) * smooth(1.28, 1.02, gap)
     }
   }
   for (let i = 0; i < 175; i++) {

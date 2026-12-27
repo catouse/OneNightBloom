@@ -24,6 +24,59 @@ const inventory = (w) =>
   ['anther', 'coat', 'stigma'].map((place) => w.pollen.filter((g) => g.place === place).length)
 const allSteps = END * FPS
 
+test('as the coat lifts, a close pair gathers without overlapping or attracting a distant grain', () => {
+  const w = createWorld()
+  const p = sample(w)
+  p.env.wind = 0
+  p.env.air.set(0, 0, 0)
+  p.moth.support = 0
+  const pair = w.pollen.slice(0, 2).map((g, i) => ({
+    ...g,
+    radius: 0.014,
+    picked: 1,
+    place: 'coat',
+    tack: 0.81,
+    patch: 0.5,
+    burial: 0.5,
+    recovery: 0,
+    local: V(0, -0.81, 0.036 * i),
+  }))
+  function separate(grains) {
+    w.pollen = grains.map((g) => ({ ...g, local: g.local.clone(), orientation: g.orientation.clone() }))
+    for (w.step = 2; w.step <= FPS; w.step++) carry(w, p)
+    return w.pollen.map((g) => g.local)
+  }
+  const together = separate(pair)
+  const d = together[0].distanceTo(together[1])
+  assert.ok(d >= 0.03 && d < 0.033)
+  assert.ok(together[0].z > 0 && together[1].z < 0.036)
+  assert.deepEqual(separate(pair.slice().reverse()).reverse(), together)
+  pair[1].local.z = 0.08
+  assert.deepEqual(separate(pair), pair.map((g) => separate([g])[0]))
+})
+
+test('tufts recover at different rates, leaving deep and exposed grains in reproducible clusters', () => {
+  const night = new Night()
+  const carried = (t) => night.seek(t * FPS).pollen.filter((g) => g.place === 'coat')
+  const links = (grains) =>
+    grains.filter((g) => grains.some((h) => g !== h && adhesion(g, h, g.local.distanceTo(h.local)))).length
+  const supported = carried(81)
+  assert.ok(supported.every((g) => g.recovery === 0))
+  const before = links(supported)
+  const lifting = carried(82.5)
+  assert.ok(lifting.some((g) => g.recovery < 0.7) && lifting.some((g) => g.recovery === 1))
+  const grains = carried(84)
+  assert.ok(grains.every((g) => g.recovery === 1))
+  const heights = grains.map((g) => {
+    const normal = g.socket.clone().multiply(V(0.57, 1, 1.043)).normalize()
+    return g.local.clone().sub(g.socket).dot(normal) / g.radius
+  })
+  assert.ok(heights.some((h) => h < -0.25) && heights.some((h) => h > 0.75))
+  assert.ok(links(grains) > before && links(grains) < grains.length)
+  night.seek(75 * FPS)
+  assert.deepEqual(carried(84), grains)
+})
+
 test('a short pollenkitt bridge couples drift without moving a distant neighbour', () => {
   const w = createWorld()
   w.step = FPS

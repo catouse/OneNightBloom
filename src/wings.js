@@ -308,7 +308,7 @@ function stroke(phase, sign, fore, moth, wind, rotation) {
   }
 }
 
-export function wings(group, atlas, fine = []) {
+export function wings(group, atlas, fine = [], shade) {
   const frames = []
   for (const sign of [-1, 1]) {
     for (const fore of [false, true]) {
@@ -329,7 +329,7 @@ export function wings(group, atlas, fine = []) {
   return (t, moth, env, rate) => {
     const phase = wingPhase(t)
     const earlier = wingPhase(t - Math.min(0.013, 0.0057 * rate))
-    for (const { pivot, wing, sign, fore, sweep, rest } of frames) {
+    for (const [index, { pivot, wing, sign, fore, sweep, rest }] of frames.entries()) {
       const now = stroke(phase, sign, fore, moth, env.wind, pivot.rotation)
       const past = stroke(earlier, sign, fore, moth, env.wind, pastRotation)
       delta.setFromEuler(pastRotation).premultiply(inv.copy(pivot.quaternion).invert())
@@ -352,6 +352,25 @@ export function wings(group, atlas, fine = []) {
       if (!rate) previous.copyArray(position.array)
       position.needsUpdate = previous.needsUpdate = true
       wing.computeVertexNormals()
+      if (shade) {
+        // Project the real flexed spar, including its incidence to the
+        // soft sky source. Average over the same shutter as the wing.
+        const spar = (pointOnWing, column) => {
+          const k = (fore ? 9 : 7) * (cols + 1) + column
+          pointOnWing
+            .fromBufferAttribute(position, k)
+            .lerp(point.fromBufferAttribute(previous, k), 0.5)
+            .applyQuaternion(pivot.quaternion)
+            .add(pivot.position)
+        }
+        spar(shade.wingRoot.value[index], 5)
+        spar(shade.wingTip.value[index], fore ? 29 : 26)
+        point
+          .fromBufferAttribute(wing.attributes.normal, 9 * (cols + 1) + 17)
+          .applyQuaternion(pivot.quaternion)
+        const facing = Math.abs(point.dot(shade.skyAxis.value))
+        shade.wingWidth.value[index] = (fore ? 0.88 : 0.72) * (0.18 + 0.82 * facing)
+      }
       sweep?.(rate)
     }
   }

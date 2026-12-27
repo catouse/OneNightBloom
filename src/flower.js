@@ -4,7 +4,7 @@ import { mesh, ellipsoid } from './geometry.js'
 import { stigma } from './stigma.js'
 import { filamentBed, throat } from './filaments.js'
 import { seams } from './seams.js'
-import { petalMaterial, wetTrack } from './tissue.js'
+import { petalMaterial, ribs, veinFolds, wetTrack } from './tissue.js'
 import {
   layout,
   waterPetal,
@@ -163,6 +163,8 @@ function bladeNormals(lines, cols, xyz, normals) {
 
 function corolla(parent, silk, rng, second, dew) {
   const petals = layout(rng)
+  const vascular = ribs(petals)
+  const crease = veinFolds(vascular)
   const rows = second ? 32 : ROWS,
     cols = second ? 14 : COLS
   // The original rows remain addressable by drops, metering and light
@@ -209,9 +211,10 @@ function corolla(parent, silk, rng, second, dew) {
           x = u * 2 - 1,
           edge = Math.abs(x)
         const { across, height, pleat, keel } = fold(petal, line, x)
+        const ridge = sepal ? 0 : line.half * crease(id, u, v)
         transverse[k] = across
-        striae[k] = height
-        pleats[k] = pleat
+        striae[k] = height + 0.026 * ridge
+        pleats[k] = pleat + 0.062 * ridge
         const lip = edge ** 3 + (1 - edge ** 3) * smooth(0.81, 1, v)
         const patch =
           0.42 * sin(5 * x + 13 * v + phase) +
@@ -220,7 +223,7 @@ function corolla(parent, silk, rng, second, dew) {
         const dry = smooth(0.58, 1, lip) * smooth(-0.41, 0.67, patch + 0.26 * warmth)
         // Coordinates and moisture stay on the same piece of skin as it unfolds.
         epidermis[4 * k] = id
-        epidermis[4 * k + 1] = clamp(0.74 + 0.12 * warmth + 0.21 * patch - 0.83 * dry)
+        epidermis[4 * k + 1] = clamp(0.74 + 0.12 * warmth + 0.21 * patch - 0.83 * dry + 0.062 * ridge)
         epidermis[4 * k + 2] = density * (1 + 0.16 * patch + 0.074 * sin(phase + x * 15 + v * 7))
         epidermis[4 * k + 3] = u
         tissue[4 * k] = lip
@@ -237,7 +240,11 @@ function corolla(parent, silk, rng, second, dew) {
           col.lerp(base, smooth(0.52, 0.04, v + 0.07 * patch) * 0.57)
           col.lerp(color(0xb4b95d), 0.27 * rib + 0.095 * smooth(0.1, 0.85, patch))
           col.lerp(color(0xffd9af), edge ** 3 * 0.24)
-        } else col.lerp(color(0xfff9f3), edge ** 4 * 0.55)
+        } else {
+          const thin = x > 0 ? line.rightLip : line.leftLip
+          epidermis[4 * k + 2] *= 1 - edge ** 5 * thin.curl * 0.4
+          col.lerp(color(0xfff9f3), edge ** 4 * 0.55)
+        }
         col.multiplyScalar(mix(0.38, 1.16, smooth(0.01, 0.52, v)) * (1 - 0.055 * cos(5 * x + phase) * s))
         col.r *= 1 + 0.025 * warmth
         col.b *= 1 - 0.055 * warmth
@@ -262,7 +269,7 @@ function corolla(parent, silk, rng, second, dew) {
   const settle = seams(petals, cols, positions, tissue)
   const groove = waterPetal(petals)
   const trail = wetTrack(second ? -1 : groove)
-  const material = petalMaterial(silk, dew, petals, exchange, trail)
+  const material = petalMaterial(silk, dew, petals, exchange, trail, vascular)
   const model = mesh(parent, geometry, material)
   let lastCanopy, lastRevision
   const point = V()
@@ -309,7 +316,15 @@ function corolla(parent, silk, rng, second, dew) {
   // Meter actual folded margins. Soft weighting favours the parts facing
   // the observer near the bud axis, without jumping between adjacent tips.
   const sites = []
+  const reflectors = []
   for (const blade of petals) {
+    if (blade.j) {
+      // Four strips of the moving blade, measured between the two rims.
+      const row = (t) => blade.lines[Math.round(rows * (0.2 + 0.2 * t))].k + cols / 2
+      for (let j = 0; j < 4; j++) {
+        reflectors.push({ center: row(j + 0.5), base: row(j), tip: row(j + 1), half: cols / 2 })
+      }
+    }
     for (const v of [0.58, 0.76, 0.91, 0.978]) {
       const row = blade.lines[Math.round(rows * v)].k
       for (const u of [0.095, 0.5, 0.905])
@@ -339,12 +354,11 @@ function corolla(parent, silk, rng, second, dew) {
     }
     return { depth: sum / weight, reveal: smooth(1.97, 4.1, aperture / count) }
   }
-  return { grow, at, model, exchange, meter, groove, wall }
+  return { grow, at, model, exchange, meter, groove, wall, reflectors }
 }
 
-const ivory = new T.MeshStandardMaterial({ color: 0xffdf8d, roughness: 0.55, emissive: 0x45230a })
-
 function stamens(core, rng, second, pollen, silk, dew) {
+  const ivory = new T.MeshStandardMaterial({ color: 0xffdf8d, roughness: 0.55, emissive: 0x45230a })
   const bed = filamentBed(core, rng, second, pollen, ivory)
   const { hairs, press, film } = stigma(core, rng, second, silk, dew)
   ellipsoid(core, ivory, V(0, 0, -0.04), V(1, 1, 0.35))
