@@ -7,6 +7,7 @@ import { root, sensor, tip } from '../src/scent.js'
 import { wings } from '../src/wings.js'
 import { proboscisPoint, proboscisRadius } from '../src/proboscis.js'
 import { coat, shaftVertices } from '../src/coat.js'
+import { pollenOrientation } from '../src/pollen.js'
 import { createFlower } from '../src/flower.js'
 import { createMoth, createPollen } from '../src/moth.js'
 import { courtyard } from '../src/courtyard.js'
@@ -570,8 +571,9 @@ test('corolla light on the moving coat comes from the nearer white blades and fa
 test('loaded guard tips read as tapered supports at the two contacts and recover on rewind', () => {
   const { night, at, moth } = visit()
   const mesh = moth.group.getObjectByName('Guard hairs')
-  const { position, fibre } = mesh.geometry.attributes
+  const { position, fibre, shaftAxis } = mesh.geometry.attributes
   const dry = fibre.array.slice()
+  const axes = shaftAxis.array.slice()
   const viewer = camera(1280, 720)
   for (const [t, carried] of [
     [75.6, 10],
@@ -594,6 +596,11 @@ test('loaded guard tips read as tapered supports at the two contacts and recover
       const r = end - 5
       assert.equal(fibre.getY(end), 0)
       assert.ok(fibre.getY(r) < fibre.getY(r - 4) && fibre.getY(r) > dry[r * 3 + 1])
+      const last = V().fromBufferAttribute(position, r - 4).lerp(V().fromBufferAttribute(position, r - 2), 0.5)
+      const tangent = V().fromBufferAttribute(position, end).sub(last).normalize()
+      assert.ok(tangent.dot(V().fromBufferAttribute(shaftAxis, r).normalize()) > 0.999)
+      assert.equal(shaftAxis.getW(r), 1)
+      assert.equal(shaftAxis.getW(r + 1), -1)
       spans.push(Math.max(screen(r).distanceTo(screen(r + 2)), screen(r + 1).distanceTo(screen(r + 3))))
     }
     assert.equal(spans.length, carried * 4)
@@ -604,6 +611,34 @@ test('loaded guard tips read as tapered supports at the two contacts and recover
   }
   at(72)
   assert.deepEqual(fibre.array, dry)
+  assert.deepEqual(shaftAxis.array, axes)
+})
+
+test('focus leaves a separating tip continuously and reaches the wet rim on replay', () => {
+  const { night, at } = visit()
+  const viewer = camera(1280, 720)
+  const p = at(105.2)
+  const grip = p.grips[0]
+  const frame = () => framing('pollen', p, night.world, 16 / 9)
+  const shot = frame()
+  const forward = V().setFromSphericalCoords(1, Math.PI / 2 - shot.pitch, shot.yaw)
+  const tip = shot.center.clone().addScaledVector(forward, 0.065)
+  grip.sites.push(tip)
+  grip.pressure.push(0.001)
+  assert.ok(Math.abs(frame().focusOffset - shot.focusOffset) < 1e-7)
+  grip.pressure.pop()
+  grip.sites.pop()
+  const close = viewer.update(p, night.world, 0)
+  const samples = []
+  for (let step = 105.2 * FPS; step <= 106 * FPS; step += 3) {
+    const pose = at(step / FPS)
+    const still = viewer.update(pose, night.world, 0)
+    samples.push(still.focus - viewer.frame.distance)
+    assert.ok(Math.abs(still.zoom - close.zoom) < 0.004)
+  }
+  assert.ok(samples.at(-1) > samples[0] + 0.001)
+  for (let i = 1; i < samples.length; i++) assert.ok(Math.abs(samples[i] - samples[i - 1]) < 0.002)
+  assert.deepEqual(viewer.update(at(105.2), night.world, 0), close)
 })
 
 test('down shares deep loads and keeps traces as four contact shadows release independently', () => {
@@ -671,15 +706,11 @@ test('the wet lobe clears both a compressed grain and a grain carried on the far
   }
 })
 
-test('a recovering guard clears the deposited grain after a gust during pickup, even between ticks', () => {
+test('the guard hairs clear the deposited grain during recovery and the next feeding sweeps', () => {
   const { night, moth } = visit()
   const hairs = moth.group.getObjectByName('Guard hairs')
   const ray = new T.Raycaster()
-  night.seek(76 * FPS)
-  night.act('wind')
-  const deposited = night.seek(110 * FPS).pollen[0].deposited
-  assert.ok(deposited)
-  for (let step = deposited; step <= deposited + 0.55 * FPS; step += 0.5) {
+  function check(step) {
     const w = night.seek(Math.floor(step))
     const p = sample(w, step / FPS)
     moth.update(p, w)
@@ -690,6 +721,14 @@ test('a recovering guard clears the deposited grain after a gust during pickup, 
     ray.far = shot.distance - 0.91 * w.pollen[0].radius
     assert.equal(ray.intersectObject(hairs, false).length, 0, 'blocked at ' + step)
   }
+  const first = night.seek(110 * FPS).pollen[0].deposited
+  assert.ok(first)
+  for (let step = first; step <= first + 5 * FPS; step += 3) check(step)
+  night.seek(76 * FPS)
+  night.act('wind')
+  const deposited = night.seek(110 * FPS).pollen[0].deposited
+  assert.ok(deposited)
+  for (let step = deposited; step <= deposited + 0.55 * FPS; step += 0.5) check(step)
 })
 
 test('the four contact shadows follow the actual tips across selection and fade at handoff', () => {
@@ -948,6 +987,21 @@ test('grains roll into actual guard hairs, leave a stain and bend the receptive 
   const cells = flowers[1].core.getObjectByName('Stigma papillae')
   const before = cells.instanceMatrix.array.slice()
   const film = flowers[1].core.getObjectByName('Stigma film')
+  const sheet = film.getObjectByName('Stigma surface film')
+  const { position: skin, normal, color: tint } = sheet.geometry.attributes
+  const dry = skin.array.slice()
+  // Every edge belongs to two faces, including the seams between pools.
+  const edges = new Map()
+  const indices = sheet.geometry.index.array
+  for (let i = 0; i < indices.length; i++) {
+    const a = indices[i]
+    const b = indices[i % 3 === 2 ? i - 2 : i + 1]
+    const key = Math.min(a, b) * skin.count + Math.max(a, b)
+    edges.set(key, (edges.get(key) ?? 0) + 1)
+  }
+  assert.ok(edges.size > 1000 && Array.from(edges.values()).every((n) => n === 2))
+  const opacity = Array.from({ length: tint.count }, (_, i) => tint.getW(i))
+  assert.ok(Math.max(...opacity) - Math.min(...opacity) > 0.4)
   const initial = film.count
   assert.ok(initial > 0 && film.material.transparent)
   const clean = coat.color.array.slice()
@@ -992,6 +1046,10 @@ test('grains roll into actual guard hairs, leave a stain and bend the receptive 
   assert.equal(night.world.pollen[0].place, 'stigma')
   assert.notDeepEqual(coat.color.array, clean)
   const wet = cells.instanceMatrix.array.slice()
+  const pressed = skin.array.slice()
+  const changed = dry.filter((x, i) => Math.abs(x - pressed[i]) > 1e-7).length
+  assert.ok(changed > 90 && changed < dry.length / 3)
+  assert.ok(normal.array.every(Number.isFinite))
   assert.ok(film.count > initial)
   const necks = film.instanceMatrix.array.slice(0, film.count * 16)
   let moved = 0
@@ -1004,9 +1062,62 @@ test('grains roll into actual guard hairs, leave a stain and bend the receptive 
   assert.deepEqual(coat.color.array, clean)
   assert.deepEqual(coat.normal.array, normals)
   assert.deepEqual(cells.instanceMatrix.array, before)
+  assert.deepEqual(skin.array, dry)
   at(106)
+  assert.deepEqual(skin.array, pressed)
   assert.deepEqual(cells.instanceMatrix.array, wet)
   assert.deepEqual(film.instanceMatrix.array.subarray(0, film.count * 16), necks)
+})
+
+test('liquid necks stay on the turning shell and actual tips, break, recede and rewind', () => {
+  const { at, night, moth } = visit()
+  const scene = new T.Scene()
+  const draw = createPollen(scene, night.seed)
+  const strands = scene.getObjectByName('Receding liquid threads')
+  const hair = moth.group.getObjectByName('Guard hairs').geometry.attributes.position
+  const step = night.seek(112 * FPS).pollen[0].deposited
+  function inspect(offset, selected = 0) {
+    const p = at((step + offset) / FPS)
+    const w = night.world
+    const g = w.pollen[0]
+    draw(p, w, selected)
+    const links = []
+    for (let i = 0; i < strands.count; i++) {
+      if (strands.userData.grainIndices[i] !== 0) continue
+      const m = new T.Matrix4()
+      strands.getMatrixAt(i, m)
+      links.push(m)
+    }
+    return { p, links, center: pollenPoint(p, g), pose: pollenOrientation(p, g), r: g.radius }
+  }
+  assert.equal(inspect(-1).links.length, 0)
+  const start = inspect(4)
+  assert.equal(start.links.length, 8)
+  const points = []
+  for (let j = shaftVertices - 1; j < hair.count; j += shaftVertices)
+    points.push(onMoth(start.p.moth, V().fromBufferAttribute(hair, j)))
+  const poles = []
+  for (let i = 0; i < start.links.length; i += 2) {
+    const a = start.links[i],
+      b = start.links[i + 1]
+    const base = V().setFromMatrixPosition(a)
+    const tip = V().setFromMatrixPosition(b)
+    assert.ok(points.some((v) => v.distanceTo(tip) < 2e-6))
+    assert.ok(Math.abs(base.distanceTo(start.center) - 0.957 * start.r) < 2e-6)
+    const middle = (m) => V(0, 1, 0).applyMatrix4(m)
+    assert.ok(middle(a).distanceTo(middle(b)) < 0.0007)
+    poles.push(base.sub(start.center).normalize().applyQuaternion(start.pose.clone().invert()))
+  }
+  const after = inspect(29)
+  assert.equal(after.links.length, 4)
+  assert.ok(start.pose.angleTo(after.pose) > 0.04)
+  for (const [i, m] of after.links.entries()) {
+    const anchor = V().setFromMatrixPosition(m).sub(after.center).normalize()
+    assert.ok(anchor.distanceTo(poles[i].applyQuaternion(after.pose)) < 0.0002)
+    assert.ok(V().setFromMatrixScale(m).y < 0.15 * after.r)
+  }
+  assert.equal(inspect(103).links.length, 0)
+  assert.deepEqual(inspect(4, 1).links, start.links)
 })
 
 test('powder piles flank the moving brush and replay identically when opening a late shot first', () => {

@@ -277,8 +277,11 @@ export function createOptics(canvas, field) {
     minFilter: T.LinearMipmapLinearFilter,
     generateMipmaps: true,
   })
-  const half = new T.WebGLRenderTarget(2, 2, { type, depthBuffer: false })
-  const bokeh = half.clone()
+  const half = new T.WebGLRenderTarget(2, 2, { type, depthBuffer: false, count: 3 })
+  const [, nearLayer, disks] = half.textures
+  disks.type = T.UnsignedByteType
+  disks.format = T.RGFormat
+  const bokeh = new T.WebGLRenderTarget(2, 2, { type, depthBuffer: false })
   const viewport = new T.Vector2()
   const dew = dewPass(field)
   const contacts = contactShadows(field)
@@ -304,19 +307,34 @@ export function createOptics(canvas, field) {
       radius: uniforms.radius,
       aperture: uniforms.aperture,
       prepared: { value: half.texture },
+      nearLayer: { value: nearLayer },
+      disks: { value: disks },
     },
     iris
   )
   const post = quad(uniforms, optical)
   const flat = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1)
   const capture = dew.drops.material.uniforms.previous
+  function prepare(scene, camera, trails) {
+    // Queue the close-up variants together, with the same linear target
+    // as the beauty pass. Three defers uniform reflection until first use,
+    // which otherwise stalls the move past the wing fringe and papillae.
+    renderer.setRenderTarget(rt)
+    renderer.compile(scene, camera)
+    renderer.compile(trails, camera)
+    for (const program of renderer.info.programs) program.getUniforms()
+    renderer.setRenderTarget(null)
+  }
   function resize(w, h, budget = 2400000) {
     const pixelRatio = Math.min(Math.max(1.2, window.devicePixelRatio), 2, Math.sqrt(budget / (w * h)))
     viewport.set(Math.round(w * pixelRatio), Math.round(h * pixelRatio))
     renderer.setSize(viewport.x, viewport.y, false)
     rt.setSize(viewport.x, viewport.y)
     half.setSize(Math.ceil(viewport.x / 2), Math.ceil(viewport.y / 2))
-    bokeh.setSize(half.width, half.height)
+    // Only the defocused image can be sampled more coarsely on dense
+    // displays. Keep both source layers and the sharp plane at full fidelity.
+    const pitch = Math.max(2, Math.min(3, Math.min(viewport.x, viewport.y) / 416))
+    bokeh.setSize(Math.ceil(viewport.x / pitch), Math.ceil(viewport.y / pitch))
     haze.setSize(Math.max(2, Math.ceil(viewport.x / 5)), Math.max(2, Math.ceil(viewport.y / 5)))
     capture.value?.dispose()
     capture.value = new T.FramebufferTexture(viewport.x, viewport.y)
@@ -331,7 +349,10 @@ export function createOptics(canvas, field) {
     const macro = smooth(31, 2, focus / Math.max(1, camera.zoom))
     const scale = Math.min(viewport.x, viewport.y)
     uniforms.radius.value = Math.max(4, scale * (0.0104 + macro * 0.013) * Math.sqrt(Math.max(1, camera.zoom)))
-    uniforms.aperture.value = 2.12 + 1.45 * macro
+    uniforms.aperture.value = 2.12 + macro * (1.45 + 0.88 * smooth(1.13, 2.05, camera.zoom))
+    // Use this exposure's pixel pitch and defocus for fine strands before
+    // reducing the image. The shadow and picking passes keep their true size.
+    field.sensor.value.set(viewport.y, focus, 0.47 * spread, uniforms.radius.value * uniforms.aperture.value)
     contacts.draw(renderer, scene, camera, focus)
     renderer.setRenderTarget(rt)
     renderer.clear()
@@ -353,5 +374,5 @@ export function createOptics(canvas, field) {
     renderer.setRenderTarget(null)
     renderer.render(post, flat)
   }
-  return { renderer, draw, resize, dew, capture }
+  return { renderer, draw, prepare, resize, dew, capture }
 }

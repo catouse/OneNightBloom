@@ -157,6 +157,60 @@ function frameGrip(shot, p, grip, grain) {
   return close * grip.load
 }
 
+// Meter the visible side of the same contact patch that sets the view.
+function frameContact(shot, p, grains, selected, donor, receiver) {
+  const grain = grains[selected]
+  const grip = p.grips?.[selected]
+  const contact = frameGrip(shot, p, grip, grain)
+  const f = p.flowers[1]
+  const lobe = inFlower(f, STIGMA.clone().sub(STIGMA_OFFSET))
+  const normal = shot.center.clone().sub(lobe).applyQuaternion(f.q.clone().invert()).divide(LOBE)
+  const near = smooth(2.9, 1.42, normal.length() / (f.scale * f.core))
+  normal.divide(LOBE).normalize().applyQuaternion(f.q)
+  const eye = V().setFromSphericalCoords(1, Math.PI / 2 - shot.pitch, shot.yaw)
+  // Rise just above the tangent plane as the shell sinks. A steeper
+  // angle looks into the tuft when the moth rocks back to feed again.
+  if (grain.deposited && receiver) {
+    const lift = receiver * smooth(0.16, 1.41, p.t - grain.deposited / FPS)
+    eye.addScaledVector(normal, lift * clamp(0.08 - normal.dot(eye), 0, 0.54)).normalize()
+    shot.pitch = Math.asin(eye.y)
+    shot.yaw = Math.atan2(eye.x, eye.z)
+  }
+  if (selected) {
+    clearNeighbors(shot, p, grains, grain, lobe)
+    eye.setFromSphericalCoords(1, Math.PI / 2 - shot.pitch, shot.yaw)
+  }
+  const r = grain.radius
+  const face = -r * 0.72
+  const limit = Math.min((shot.spread * 0.57) / shot.zoom ** 0.85, r * 0.76)
+  const lip = inFlower(p.flowers[0], ANTHER.clone().sub(ANTHER_OFFSET))
+  const lipDepth = clamp(depthOffset(shot, lip) - 0.097, face - limit, face + limit)
+  const leave = grain.picked ? smooth(0, 0.78, p.t - grain.picked / FPS) : 0
+  let depth = mix(face, lipDepth, donor * (1 - leave) * 0.64)
+  if (receiver) {
+    // The near edge of the waterline lies below the grain centre along
+    // the local surface normal. Its depth changes as the lobe turns.
+    const facing = clamp(normal.dot(eye), -1, 1)
+    const rim = r * (0.64 * facing - 0.58 * Math.sqrt(1 - facing * facing))
+    const seated = grain.deposited ? smooth(0, 0.61, p.t - grain.deposited / FPS) : 0
+    depth = mix(depth, rim, near * receiver * (0.22 + 0.68 * seated))
+  }
+  if (contact) {
+    // Reduce each tip's influence before it lets go. A slipping tine
+    // passing the lens must not pull focus off the other three.
+    let total = 0.76
+    let sum = total * depth
+    for (let i = 0; i < grip.sites.length; i++) {
+      const z = shot.center.dot(eye) - grip.sites[i].dot(eye)
+      const weight = grip.pressure[i] ** 2 * smooth(0.19 * r, -0.86 * r, z)
+      sum += weight * clamp(z, -r, 0)
+      total += weight
+    }
+    depth = mix(depth, sum / total, contact)
+  }
+  shot.focusOffset = clamp(depth, face - limit, face + limit)
+}
+
 function lerpView(a, b, t) {
   const yawDelta = b.yaw - a.yaw
   const shot = view(
@@ -202,7 +256,7 @@ export function framing(mode, p, w, aspect, garden, dew, selected = 0, blooms) {
     const nearLobe = 1 - smooth(0.18, 2.56, second)
     const turn = crossing * smooth(0.02, 0.32, heading.z) * (1 - smooth(0.6, 0.83, heading.z)) * (1 - after)
     // Ease around the supporting leg as the moth lifts off the receiving flower.
-    const release = deposit ? nearLobe * smooth(2.8, 5.7, p.t - deposit / FPS) : 0
+    const release = deposit ? nearLobe * smooth(0.48, 5.7, p.t - deposit / FPS) : 0
     // Look under the swept scales while the moth is turning away. On
     // departure keep the lens on the exposed flank of the wet cluster.
     const underside = deposit ? 0 : crossing * smooth(0.42, 0.83, heading.z) * (1 - approach)
@@ -223,30 +277,11 @@ export function framing(mode, p, w, aspect, garden, dew, selected = 0, blooms) {
       0.51 * release +
       0.021 * nearAnther -
       (deposit ? 0.37 * (1 - nearLobe) : 0)
-    const shot = view(pos, distance, yaw, pitch, distance * mix(0.049, 0.092, flight))
+    const shot = view(pos, distance, yaw, pitch, distance * mix(0.034, 0.092, flight))
     // Magnify optically at the contact. The grains keep their actual sizes
     // and the lens stays on the clear side of the foreleg.
     shot.zoom = mix(clamp((0.029 * distance) / grain.radius, 1.62, 2.18), 1, smooth(1.56, 6.7, distance))
-    const grip = p.grips?.[selected]
-    const contact = frameGrip(shot, p, grip, grain)
-    // Rack from the dehiscent lip to the coat to the wet lobe. Weight the
-    // actual approach and withdrawal, not a scheduled arrival time.
-    const face = -grain.radius * 0.72
-    const lip = inFlower(p.flowers[0], ANTHER.clone().sub(ANTHER_OFFSET))
-    const lobe = inFlower(p.flowers[1], STIGMA.clone().sub(STIGMA_OFFSET))
-    if (selected) clearNeighbors(shot, p, w.pollen, grain, lobe)
-    const swept = pickup ? smooth(0, 0.83, p.t - pickup / FPS) : 0
-    const atLip = mix(depthOffset(shot, lip) - 0.097, depthOffset(shot, chest), swept)
-    const atLobe = depthOffset(shot, lobe) - 0.083 * p.flowers[1].scale
-    const transfer = deposit ? smooth(0, 0.68, p.t - deposit / FPS) : 0
-    const target = mix(mix(face, atLip, nearAnther * 0.7), atLobe, nearLobe * 0.5 + 0.32 * transfer)
-    const tolerance = Math.min((shot.spread * 0.57) / shot.zoom ** 0.85, grain.radius * 0.76)
-    shot.focusOffset = clamp(target, face - tolerance, face + tolerance)
-    if (contact) {
-      let front = 0
-      for (const site of grip.sites) front = Math.min(front, depthOffset(shot, site))
-      shot.focusOffset = mix(shot.focusOffset, Math.max(-grain.radius, front), 0.5 * contact)
-    }
+    frameContact(shot, p, w.pollen, selected, nearAnther, nearLobe)
     if (grain.released === null) return shot
     const age = p.t - grain.released / FPS
     const landing = smooth(-3.8, -8.4, pos.y)
@@ -432,7 +467,8 @@ export class Viewer {
     c.lookAt(this.aim)
     c.near = Math.min(0.105, distance * 0.018)
     // A small change in field of view accompanies the moving focus group.
-    c.zoom = zoom * (1 + 0.017 * smooth(21, 1.1, this.focus) + (0.036 * (distance - this.focus)) / distance)
+    const breathing = 0.036 + 0.18 * smooth(3.8, 1.1, distance) * smooth(1, 1.7, zoom)
+    c.zoom = zoom * (1 + 0.017 * smooth(21, 1.1, this.focus) + (breathing * (distance - this.focus)) / distance)
     c.updateProjectionMatrix()
     if (shift) {
       c.projectionMatrix.elements[9] -= shift

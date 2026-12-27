@@ -166,5 +166,5 @@ export function visitLight(flowers, field) {
     }
     sky.applyMatrix3(shade.toMoth.value)
   }
-  return { shade, warm, update }
+  return { shade, warm, update, sensor: field.sensor }
 }

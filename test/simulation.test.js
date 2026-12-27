@@ -6,7 +6,10 @@ import {
   END,
   FPS,
   GRAINS,
+  LOBE,
   Night,
+  STIGMA,
+  STIGMA_OFFSET,
   V,
   onMoth,
   sample,
@@ -161,6 +164,25 @@ test('the tracked grain keeps its world pose on both handoffs and rolls progress
     const replay = night.seek(step + 13)
     assert.deepEqual(pollenOrientation(sample(replay), replay.pollen[0]), last)
   }
+})
+
+test('wetting draws a deposited grain inward after its initial roll, then stops', () => {
+  const night = new Night()
+  const step = night.seek(allSteps).pollen[0].deposited
+  function level(offset) {
+    const g = night.seek(step + offset).pollen[0]
+    const d = g.local.clone().sub(STIGMA).add(STIGMA_OFFSET)
+    const normal = d.clone().divide(LOBE).divide(LOBE).normalize()
+    return d.dot(normal) * (1 - 1 / d.divide(LOBE).length())
+  }
+  const contact = level(0)
+  const rolled = level(24)
+  const wet = level(54)
+  const rest = level(116)
+  assert.ok(contact > rolled && rolled > wet && wet > rest)
+  assert.ok(rest > 0.65 * contact && rest < 0.9 * contact)
+  assert.equal(level(180), rest)
+  assert.equal(level(54), wet)
 })
 
 test('a grain touches both surfaces before changing hands and keeps its ID', () => {

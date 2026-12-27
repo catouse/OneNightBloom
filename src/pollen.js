@@ -179,7 +179,10 @@ function adhere(g, local, receiving, scale) {
   const radius = g.radius / scale
   let seat = 0
   if (receiving) {
-    seat = 0.83 * radius + 0.009 - lobeGap(local, normal)
+    // The flexible brush has already compressed the crown. Roll along
+    // that seat first, then let the wet front draw the shell further in.
+    seat = Math.min(0, 0.83 * radius - lobeGap(local, normal))
+    g.sink = radius * (0.075 + 0.079 * g.tack)
   } else {
     normal.multiply(coatGradient).normalize()
     // The guard tips are still flattened onto the anther here. Store the
@@ -194,10 +197,20 @@ function adhere(g, local, receiving, scale) {
   g.roll = tangent.multiplyScalar(slide * radius).addScaledVector(normal, seat)
 }
 
+export function wetFraction(g, age) {
+  return 0.24 * smooth(0, 0.37, age) + 0.76 * smooth(0.09, 1.22 + 0.61 * g.tack, age)
+}
+
 function settle(g, step) {
   const age = (step - (g.deposited ?? g.picked)) / FPS
   const fraction = smooth(0, 0.39, age) - smooth(0, 0.39, age - 1 / FPS)
   g.local.addScaledVector(g.roll, fraction)
+  if (g.place === 'stigma') {
+    const wet = wetFraction(g, age)
+    const drop = g.sink * (wet - wetFraction(g, age - 1 / FPS))
+    g.local.addScaledVector(surfaceNormal(g, V()), -drop)
+    if (wet < 1) return
+  }
   if (age >= 0.39) g.roll = null
 }
 
@@ -249,15 +262,19 @@ export function brush(w, p) {
     if (g.dose < resistance(g, receiving)) continue
     // Rebase both the centre and the shell at the instant of contact.
     // Do not rotate a furrow to match the axes of the new support.
-    g.orientation.premultiply(receiving ? p.moth.q : donor.q).premultiply(inverse).normalize()
-    if (receiving) g.shed = g.local.clone()
-    else {
+    if (receiving) {
+      // Map the last four tip contacts into shell space. Their wet marks
+      // will stay on the same spines as the freed grain rolls.
+      g.toShell = g.orientation.clone().invert()
+      g.shed = g.local.clone()
+    } else {
       // The impression stays in flower space even after the grain changes
       // host a second time or falls off in flight.
       g.imprint = g.local.clone()
       g.socket = local.clone()
       g.rake = { back: 0, forward: 0 }
     }
+    g.orientation.premultiply(receiving ? p.moth.q : donor.q).premultiply(inverse).normalize()
     adhere(g, local, receiving, scale)
     g.local.copy(local)
     g.shear = 0
@@ -440,9 +457,13 @@ function sharedDrag(grains) {
 export function carry(w, p) {
   const { wind, air } = p.env
   const drag = wind && sharedDrag(w.pollen)
+  let seating = false
   for (const g of w.pollen) {
     slides[g.id - 1].copy(g.local)
-    if (g.roll) settle(g, w.step)
+    if (g.roll) {
+      settle(g, w.step)
+      if (g.place === 'stigma') seating = true
+    }
     if (g.place === 'air') {
       const prior = g.local.clone()
       tumble(g, g.orientation, 1 / FPS)
@@ -495,6 +516,6 @@ export function carry(w, p) {
   }
   const settling = gather(w.pollen, p.moth.support)
   if (p.flowers[1].visitor) cushion(w.pollen, p.flowers[1], p.moth)
-  if (settling || p.moth.support > 0.7 || wind > 0.03) keepApart(w.pollen, p)
+  if (seating || settling || p.moth.support > 0.7 || wind > 0.03) keepApart(w.pollen, p)
   rollContacts(w.pollen, p)
 }

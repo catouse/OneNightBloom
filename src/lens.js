@@ -1,5 +1,5 @@
-// Half-resolution aperture integration. The signed circle of confusion is
-// packed in alpha so the same passes work without floating-point targets.
+// Half-resolution aperture integration. Keep both sides of the focal
+// plane through the reduction, even on devices without float targets.
 export const lens = /* glsl */ `
 uniform sampler2D beauty, depth;
 uniform vec2 viewport, clipping;
@@ -59,50 +59,42 @@ vec3 microShadow(vec2 uv, float z, float seed) {
 export const prefilter =
   lens +
   /* glsl */ `
+layout(location=1) out vec4 nearLayer;
+layout(location=2) out vec2 disks;
 void main(){
-  vec3 rgb = vec3(0.), foreground = vec3(0.);
-  float coverage = 0.;
+  vec4 back = vec4(0.), front = vec4(0.);
   vec3 shade = vec3(1.);
-  vec4 coc;
+  disks = vec2(0.);
   for(int i=0; i<4; i++){
     vec2 pos = st + (vec2(i%2,i/2)-.5)/viewport;
     float z = distanceAt(pos);
-    coc[i] = circle(z);
+    float c = circle(z);
     // Preserve the same contact shadow as the surface leaves focus.
     if(i==0 && shadowWeight>0.) shade=microShadow(pos,z,6.283*random(gl_FragCoord.xy));
-    vec3 sampleColor = radiance(pos,z)*shade;
-    float w = smoothstep(0.48,2.4,-coc[i]*radius);
-    rgb += sampleColor;
-    foreground += sampleColor*w;
-    coverage += w;
+    vec4 light = vec4(radiance(pos,z)*shade,1.);
+    float w = smoothstep(.55,2.15,-c*radius);
+    front += light*w;
+    back += light*(1.-w);
+    disks = max(disks,vec2(-c,c));
   }
-  // Retain thin foreground silhouettes instead of averaging their depths
-  // with the background and bringing them spuriously into focus.
-  float nearC = min(min(coc.x,coc.y),min(coc.z,coc.w));
-  float farC = max(max(coc.x,coc.y),max(coc.z,coc.w));
-  // Keep the colour of a near hair out of the far sample and vice versa.
-  // A single subpixel strand covers less aperture than a solid foreground.
-  bool front = coverage>.35 && -nearC > farC*.34;
-  float density=smoothstep(.58,3.8,coverage);
-  float c = front ? nearC * mix(.62,1.,density) : farC;
-  vec3 layer = front ? foreground/max(.001,coverage) :
-    (rgb-foreground)/max(.001,4.-coverage);
-  // A lone sliver of bright down contributes only its covered area to
-  // the defocused layer, otherwise it blooms like a solid white scale.
-  gl_FragColor = vec4(mix(.25*rgb,layer,front?mix(.14,.72,density):.82), .5+.5*c);
+  // Premultiplied area survives interpolation. A single strand can never
+  // occupy all four pixels or cancel a large disk on the opposite side.
+  gl_FragColor = .25*back;
+  nearLayer = .25*front;
 }
 `
 
 export const iris = /* glsl */ `
-uniform sampler2D prepared;
+uniform sampler2D prepared, nearLayer, disks;
 uniform vec2 viewport;
 uniform float radius, aperture;
 varying vec2 st;
 void main() {
-  vec4 center = texture2D(prepared,st);
-  float c = center.a*2.-1.;
-  vec4 front = vec4(0.);
-  vec4 back = vec4(center.rgb,1.) * .21;
+  vec2 center = texture2D(disks,st).rg;
+  // Keep a narrow central ray for tips that fall between the first ring
+  // of aperture samples and the optical axis.
+  vec4 front = texture2D(nearLayer,st) * .24;
+  vec4 back = texture2D(prepared,st) * .16;
   vec2 pixel = radius/viewport;
   float penumbra = 1.35/radius;
   // Oblique rays see a clipped entrance pupil. Cat's eyes are tangential
@@ -118,28 +110,35 @@ void main() {
   // Foreground disks can cover a sharp subject, background disks cannot.
   // A small aperture footprint on the sensor needs fewer samples. Keep
   // the denser integration for macro shots and large specular disks.
-  int taps = int(clamp(7.+1.38*radius,20.,44.));
+  int taps = int(clamp(5.+.94*radius,16.,30.));
   for (int i=0; i<taps; ++i) {
     float r = (float(i)+.5)/float(taps);
     float chord=dot(ray,radial);
     vec2 pupil=ray-radial*chord*clip*(.8+.2*abs(chord));
-    vec4 src = texture2D(prepared,st+pixel*pupil*r);
-    float s = src.a*2.-1.;
-    float accept = smoothstep(r-penumbra,r+penumbra,abs(s));
-    float area = 2.*r * accept;
-    float nearW = area * smoothstep(.018,.13,-s) / max(s*s,.014);
-    float farW = area * smoothstep(r-penumbra,r+penumbra,min(c,s));
-    // Pull exposed background into the space behind a blurred foreground edge.
-    farW += max(0.,-c-r)*smoothstep(-.11,.01,s);
-    // A very small longitudinal colour shift changes sign across focus.
-    float fringe = (.5-r*r)*s*.092;
-    vec4 sampleColor = vec4(src.rgb*vec3(1.+fringe,1.,1.-fringe),1.);
-    back += sampleColor * farW;
-    front += sampleColor * nearW;
+    vec2 uv = st+pixel*pupil*r;
+    // Read the two small radii first. Most rays miss at least one layer.
+    vec2 s = textureLod(disks,uv,0.).rg;
+    float fringe = (.5-r*r)*.092;
+    if(s.x>0. && s.x>r-penumbra){
+      float area = 2.*r*smoothstep(r-penumbra,r+penumbra,s.x);
+      vec4 layer = textureLod(nearLayer,uv,0.);
+      layer.rb *= vec2(1.-fringe*s.x,1.+fringe*s.x);
+      front += layer * (area/max(s.x*s.x,penumbra*penumbra));
+    }
+    // Only exposed background can fill the gap behind a foreground edge.
+    float farW = 2.*r*smoothstep(r-penumbra,r+penumbra,min(center.y,s.y));
+    farW += max(0.,center.x-r);
+    if(farW>0.){
+      vec4 layer = textureLod(prepared,uv,0.);
+      layer.rb *= vec2(1.+fringe*s.y,1.-fringe*s.y);
+      back += layer * farW;
+    }
     ray = turn*ray;
   }
   float coverage = min(front.a/float(taps),1.);
-  vec3 color = mix(back.rgb/back.a,front.rgb/max(.001,front.a),coverage);
+  vec3 nearColor = front.rgb/max(.00001,front.a);
+  vec3 farColor = back.a>.0001 ? back.rgb/back.a : nearColor;
+  vec3 color = mix(farColor,nearColor,coverage);
   gl_FragColor = vec4(color,coverage);
 }
 `

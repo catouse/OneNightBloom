@@ -85,10 +85,11 @@ export function seams(blades, cols, xyz, tissue) {
     sheets.filter((s) => s.blade.j === layer).flatMap(({ blade }) => blade.skin.map((line) => line.k))
   )
   // Both faces of the first white whorl use exactly the same samples.
-  // Store the reverse envelope only while the sepals still hug the bud.
-  function measure(outer, both) {
+  // On the lower face, turn the measuring axis with the opening bloom.
+  // z-r alone ceases to separate two tips bent back below the throat.
+  function measure(outer, underside) {
     inside.fill(-20)
-    if (both) outside.fill(-20)
+    if (underside !== undefined) outside.fill(-20)
     for (const k of outer) {
       for (let c = k; c <= k + cols; c += 2) {
         const x = xyz[3 * c],
@@ -99,6 +100,7 @@ export function seams(blades, cols, xyz, tissue) {
         if (d >= steps || d < 1) continue
         const a = (1 + Math.atan2(y, x) / (Math.PI * 2)) * wrap
         const height = z - r,
+          lower = underside === undefined ? -Infinity : underside * r - z,
           slope = 0.034 + 0.007 * r * r
         const from = (d | 0) - 1,
           to = Math.min(steps - 1, from + 3)
@@ -112,17 +114,18 @@ export function seams(blades, cols, xyz, tissue) {
           // Even a slow change of azimuth must never pop a folded lip.
           const penalty = slope * (a - i) ** 2 + 0.9 * Math.max(0, Math.abs(a - i) - 1) ** 2
           const high = height - penalty,
-            low = -height - penalty
+            low = lower - penalty
           for (let l = from; l <= to; l++) {
             const cost = falloff[l - from]
             if (high - cost > inside[base + l]) inside[base + l] = high - cost
-            if (both && low - cost > outside[base + l]) outside[base + l] = low - cost
+            if (low - cost > outside[base + l]) outside[base + l] = low - cost
           }
         }
       }
     }
   }
-  function nest(ceiling, inner, side = 1, weight = 1) {
+  function nest(ceiling, inner, side = 1, slope = 1) {
+    const scale = 1 + slope * slope
     // Clear sections need no angular lookup. This upper bound includes
     // the whole width of the compliant band, even in a gust.
     peak.fill(-20)
@@ -139,22 +142,26 @@ export function seams(blades, cols, xyz, tissue) {
         if (d >= steps - 1 || r < 0.09 || d < 2) continue
         const cell = d | 0,
           v = d - cell
-        const height = side * (z - r)
-        if (height > mix(peak[cell], peak[cell + 1], v) + 0.378) continue
+        const height = side * (z - slope * r)
+        // Ring samples spread apart as the fan opens. Leave enough room
+        // between them for the narrow tip of a blade crossing a cell.
+        const clearance = 0.138 + (side < 0 ? 0.0038 : 0.0013) * r * r
+        if (height > mix(peak[cell], peak[cell + 1], v) + clearance + 0.24) continue
         const a = (1 + Math.atan2(y, x) / (Math.PI * 2)) * wrap
         const i = ((a | 0) % wrap) * steps + cell,
           j = (i + steps) % ceiling.length
         const wall = mix(mix(ceiling[i], ceiling[i + 1], v), mix(ceiling[j], ceiling[j + 1], v), a - (a | 0))
-        const gap = wall + 0.138 - height
+        const gap = wall + clearance - height
         if (gap <= -0.24) continue
-        const lift = weight * (gap > 0.24 ? gap : (gap + 0.24) ** 2 / 0.96)
+        const lift = gap > 0.24 ? gap : (gap + 0.24) ** 2 / 0.96
         const level = Math.min(height + lift, Math.sqrt(sq) - 0.072)
         if (level <= height) continue
         const h = side * level
-        const raised = 0.5 * (Math.sqrt(2 * sq - h * h) - h)
+        // Solve z - slope*r = h at the unchanged distance from the base.
+        const raised = (Math.sqrt(scale * sq - h * h) - slope * h) / scale
         xyz[3 * c] *= raised / r
         xyz[3 * c + 1] *= raised / r
-        xyz[3 * c + 2] = raised + h
+        xyz[3 * c + 2] = slope * raised + h
         tissue[4 * c + 3] *= 1 - 0.6 * smooth(0, 0.48, lift)
       }
     }
@@ -178,10 +185,11 @@ export function seams(blades, cols, xyz, tissue) {
       press(left.blade, 1, end)
       press(right.blade, -1, end)
     }
-    measure(rings[1], age < 26)
-    if (age < 26) nest(outside, rings[0], -1, smooth(26, 17, age))
+    const underside = smooth(37, 19, age)
+    measure(rings[1], underside)
+    nest(outside, rings[0], -1, underside)
     nest(inside, rings[2])
-    measure(rings[2], false)
+    measure(rings[2])
     nest(inside, rings[3])
   }
 }

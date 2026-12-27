@@ -2,6 +2,8 @@ import * as T from 'three'
 import { FPS, GRAINS, LOBE, STIGMA, STIGMA_OFFSET, V, TAU, flowers, random, onMoth, smooth } from './anatomy.js'
 import { tube, combine, instance, instances, surface, MICRO_CASTERS, Y } from './geometry.js'
 import { residue } from './pollenkitt.js'
+import { wetFraction } from './pollen.js'
+import { mantle } from './mucilage.js'
 
 const { cos, sin } = Math
 const lobe = STIGMA.clone().sub(STIGMA_OFFSET)
@@ -135,6 +137,7 @@ function secretionFilm(core, tips, dew) {
   film.name = 'Stigma film'
   film.boundingSphere = new T.Sphere(STIGMA.clone(), 0.42)
   film.instanceMatrix.setUsage(T.DynamicDrawUsage)
+  const cover = mantle(film, tips, dew)
   const axis = V(),
     mid = V(),
     point = V()
@@ -144,7 +147,8 @@ function secretionFilm(core, tips, dew) {
     if (span < 0.002 || r < 0.00035) return
     instance(film, film.count++, mid.lerpVectors(a, b, 0.5), r, 0.5 * span, r, axis.normalize())
   }
-  function spread(contacts) {
+  function spread(contacts, changed) {
+    if (changed) cover()
     wetting(contacts)
     film.count = 0
     for (const [a, b] of links) {
@@ -162,7 +166,7 @@ function secretionFilm(core, tips, dew) {
     }
     film.instanceMatrix.needsUpdate = true
   }
-  spread([])
+  spread([], true)
   return { film, spread }
 }
 
@@ -177,18 +181,45 @@ function secretion(silk, dew, cells) {
     bumpScale: cells ? 0.00034 : 0.00075,
   })
   material.onBeforeCompile = (shader) => {
+    if (cells) {
+      shader.vertexShader =
+        'attribute vec2 hydration; varying vec2 vWater;\n' +
+        shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vWater=hydration;')
+      const direct = T.ShaderChunk.lights_fragment_begin.replaceAll(
+        'RE_Direct( directLight,',
+        /* glsl */ `{
+          float through=max(0.,-dot(directLight.direction,normal));
+          float rim=max(0.,-dot(directLight.direction,geometryViewDir));
+          sap+=directLight.color*through*(.089+.19*rim*rim);
+        }
+        RE_Direct( directLight,`
+      )
+      shader.fragmentShader =
+        '#define PAPILLA\nvarying vec2 vWater;\n' +
+        shader.fragmentShader
+          .replace('#include <lights_fragment_begin>', 'vec3 sap=vec3(0.);\n' + direct)
+          .replace(
+            '#include <opaque_fragment>',
+            /* glsl */ `
+            // Shorter light paths through swollen, translucent crowns.
+            outgoingLight+=sap*sqrt(diffuseColor.rgb)*moist*(.34+.62*vWater.x+.29*vWater.y);
+            #include <opaque_fragment>
+          `
+          )
+    }
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <normal_fragment_maps>',
       /* glsl */ `
       #include <normal_fragment_maps>
       float film=texture2D(map,vMapUv*vec2(.65,1.3)).g;
       roughnessFactor=clamp(roughnessFactor+.41*(.53-film),.13,.58);
-      #ifdef USE_INSTANCING_COLOR
+      #ifdef PAPILLA
         // The base shares the matte cuticle of the branch. The receptive
         // shoulder, where liquid bridges form, holds a smooth wet film.
-        float moist=smoothstep(.26,.82,vMapUv.y+.13*(film-.5));
-        roughnessFactor=mix(.51,roughnessFactor*.83,moist);
-        totalEmissiveRadiance*=.37+.62*moist;
+        float moist=smoothstep(.32,.88,vMapUv.y+.13*(film-.5)+.21*vWater.x+.19*vWater.y);
+        roughnessFactor=mix(.56,roughnessFactor*(1.05-.43*vWater.x-.19*vWater.y),moist);
+        diffuseColor.rgb*=mix(vec3(.85,.74,.54),vec3(1.07,1.11,1.19),vWater.x);
+        totalEmissiveRadiance*=.34+moist*(.42+.45*vWater.x);
       #endif
       float grazingAngle=1.-abs(dot(normal,normalize(vViewPosition)));
       diffuseColor.rgb *= mix(vec3(.9,.93,.73),vec3(1.27,1.09,1.14),film);
@@ -294,6 +325,8 @@ export function stigma(core, rng, second, silk, dew) {
   const active = second ? 492 : 0
   const shape = papillaShape(second)
   const hairs = instances(core, secretion(silk, dew, true), 12 * 117 + active, shape, false)
+  const hydration = new T.InstancedBufferAttribute(new Float32Array(hairs.count * 2), 2)
+  shape.setAttribute('hydration', hydration.setUsage(T.DynamicDrawUsage))
   hairs.name = 'Stigma papillae'
   hairs.layers.enable(MICRO_CASTERS)
   const tips = []
@@ -310,18 +343,20 @@ export function stigma(core, rng, second, silk, dew) {
     // growing tissue. Smaller variations remain individual to the cell.
     const a = 31 * root.x - 18 * root.y + 11 * root.z
     const b = 32 * root.z + 21 * root.y + sin(a)
-    const patch = sin(a) * cos(b)
-    const r = (0.0066 + fine() * 0.008) * (receptive ? 1 : 0.75) * (1 - 0.17 * patch)
-    const h = (0.0058 + 0.0107 * fine()) * (receptive ? 1.28 : 0.8) * (1 + 0.31 * patch)
-    const depth = r * (0.85 + 0.24 * sin(2 * a + b))
+    const patch = 0.63 * sin(a) * cos(b) + 0.37 * cos(a * 1.51 - b * 0.42)
+    const sap = smooth(-0.82, 0.76, patch + 0.21 * sin(2 * a + b))
+    const r = (0.0077 + fine() * 0.006) * (receptive ? 1 : 0.75) * (0.84 + 0.38 * sap)
+    const h = (0.0076 + 0.0067 * fine()) * (receptive ? 1.21 : 0.8) * (1 + 0.37 * patch)
+    const depth = r * (0.89 + 0.22 * sin(2 * a + b) + 0.07 * patch)
     const normal = axis
       .clone()
-      .addScaledVector(V(cos(a), sin(b), sin(a + b)), 0.32)
-      .add(V(fine() - 0.5, fine() - 0.5, fine() - 0.5).multiplyScalar(0.52))
+      .addScaledVector(V(cos(a), sin(b), sin(a + b)).projectOnPlane(axis), 0.41)
+      .add(V(fine() - 0.5, fine() - 0.5, fine() - 0.5).multiplyScalar(0.31))
       .normalize()
     const pos = root.clone().addScaledVector(normal, h * 0.66)
-    const angle = a + b + 0.57 * k
-    tint.setRGB(0.91 + 0.36 * fine() + 0.13 * patch, 0.74 + 0.37 * fine(), 0.39 + 0.56 * fine() - 0.14 * patch)
+    const angle = a + b + 0.44 * sin(2.17 * k)
+    tint.setRGB(0.93 + 0.28 * fine() + 0.12 * patch, 0.78 + 0.25 * fine(), 0.48 + 0.39 * fine() - 0.11 * patch)
+    hydration.setX(k, sap)
     place(k++, pos, r, h, depth, normal, angle, tint)
     if (receptive)
       tips.push({
@@ -331,9 +366,11 @@ export function stigma(core, rng, second, silk, dew) {
         h,
         depth,
         angle,
+        sap,
         free: pos.addScaledVector(normal, h),
         cap: root.clone().addScaledVector(normal, 1.02 * h),
         bend: 0,
+        wet: 0,
       })
   }
   for (let i = 0; i < 12; i++) {
@@ -390,7 +427,7 @@ export function stigma(core, rng, second, silk, dew) {
     for (const g of f.pollen) {
       if (g.place === 'stigma') {
         const elapsed = f.age + flowers[1].lag - g.deposited / FPS
-        const wet = smooth(0, 1.22 + 0.61 * g.tack, elapsed)
+        const wet = wetFraction(g, elapsed)
         contacts.push({ local: g.local, r: g.radius / f.scale, wet, patch: g.patch })
       }
       if (v && g.place === 'coat') {
@@ -403,6 +440,7 @@ export function stigma(core, rng, second, silk, dew) {
     }
     if (!contacts.length && !touched) return
     touched = !!contacts.length
+    let changed = false
     for (let i = 0; i < tips.length; i++) {
       const b = tips[i]
       let bend = 0
@@ -419,15 +457,23 @@ export function stigma(core, rng, second, silk, dew) {
           .normalize()
       }
       if (!bend && !b.bend) continue
-      b.bend = bend
+      const wet = b.contact?.wet ?? 0
       if (!bend) axis.copy(b.normal)
-      const h = b.h * (1 - 0.58 * bend)
+      const pressure = bend * (1 - 0.18 * b.sap)
+      const h = b.h * (1 - 0.58 * pressure)
+      delta.copy(b.root).addScaledVector(axis, h * 1.02)
+      if (b.bend === bend && b.wet === wet && b.cap.equals(delta)) continue
+      b.bend = bend
+      b.wet = wet
+      b.cap.copy(delta)
+      changed = true
+      const swell = 1 + 0.18 * pressure
       point.copy(b.root).addScaledVector(axis, h * 0.66)
-      b.cap.copy(b.root).addScaledVector(axis, h * 1.02)
-      place(i, point, b.r, h, b.depth, axis, b.angle)
-      hairs.instanceMatrix.needsUpdate = true
+      place(i, point, b.r * swell, h, b.depth * swell, axis, b.angle)
+      hydration.setY(i, bend * (0.57 + 0.43 * wet))
     }
-    film.spread(contacts)
+    if (changed) hydration.needsUpdate = hairs.instanceMatrix.needsUpdate = true
+    film.spread(contacts, changed)
   }
   return { hairs, press, film: film?.film }
 }

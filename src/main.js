@@ -46,7 +46,7 @@ function run(maps) {
   const exposure = shutter(flowers, optics.capture)
   const garden = createGarden(scene, maps.leaf, seed, optics.dew, maps.moss)
   const moth = createMoth(scene, maps, seed, flowers)
-  const pollen = createPollen(scene, seed)
+  const pollen = createPollen(scene, seed, optics.dew)
   const modes = [
     'home',
     'first',
@@ -194,6 +194,7 @@ function run(maps) {
     pollen(p, w, state.grain, viewer.camera)
     flowers.forEach((f) => f.detail(viewer.camera))
     lights(viewer.camera, p.env, p.t)
+    if (!loading.hidden) optics.prepare(scene, viewer.camera, exposure.layer)
     optics.draw(scene, viewer.camera, shot.focus, shot.spread, p.t, shot.moving ? null : trails)
     ui.update(p, w, state, shot)
     if (!loading.hidden) loading.hidden = true

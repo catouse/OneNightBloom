@@ -5,6 +5,7 @@ import { clamp, pollenPoint, GRAINS, inFlower, mix, random, smooth, TAU, V } fro
 import { NECK, footReach } from './anatomy.js'
 import { exine } from './exine.js'
 import { pollenkitt } from './pollenkitt.js'
+import { liquidThreads } from './mucilage.js'
 import { proboscisPoint, proboscisRadius } from './proboscis.js'
 import { coat } from './coat.js'
 import { wings } from './wings.js'
@@ -482,12 +483,13 @@ export function createMoth(scene, maps, seed, flowers) {
 }
 
 // All grains have persistent identities. The marked grain occupies the exact contact site.
-export function createPollen(scene, seed) {
+export function createPollen(scene, seed, dew) {
   const group = new T.Group()
   scene.add(group)
   group.userData.subject = 'pollen'
   const { grain, others, material, colors, detail, select, touch } = exine(group, GRAINS, seed)
   const bind = pollenkitt(group)
+  const release = liquidThreads(group, dew)
   const sites = new Array(GRAINS)
   const rot = new T.Quaternion()
   function orientation(p, g, slot) {
@@ -517,6 +519,7 @@ export function createPollen(scene, seed) {
     grain.quaternion.copy(orientation(p, marked, 0))
     const near = detail(camera)
     bind(w.pollen, sites, near)
+    release(p, w.pollen, sites, near)
     for (let k = 0; k < order.length; k++) {
       const g = w.pollen[order[k]]
       instance(others, k, sites[order[k]], g.radius, g.radius, g.radius, orientation(p, g, k + 1))

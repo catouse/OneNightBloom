@@ -2,13 +2,62 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Matrix4, Raycaster, Scene, Texture } from 'three'
 import { FPS, Night, V, inFlower, onMoth, sample, tick } from '../src/simulation.js'
-import { ROWS, COLS, sections, refine, trace, fold, vertex, neckLift } from '../src/petals.js'
+import { ROWS, COLS, sections, refine, trace, fold, vertex, neckLift, neckLean } from '../src/petals.js'
 import { createFlower } from '../src/flower.js'
 import { bladePose, leafPhase, receiver } from '../src/blade.js'
 import { dewPass } from '../src/droplets.js'
 import { courtyard } from '../src/courtyard.js'
 import { framing } from '../src/camera.js'
 import { cuticle, ribs, veinFolds, wetTrack } from '../src/tissue.js'
+
+test('a growth front pauses in the shoulder and catches up while the tip is still unfolding', () => {
+  const petals = new Night().world.blooms[0].petals
+  const blade = petals.filter((p) => p.j === 2).sort((a, b) => b.flare - a.flare)[0]
+  const lines = sections(blade)
+  const shoulder = lines[Math.round(ROWS * blade.foldAt)]
+  const tip = lines.at(-1)
+  const angle = (line, t) => {
+    let result
+    trace(blade, t, 0, lines, (_, l, row) => {
+      if (l === line) result = Math.atan2(row.sd, row.cd)
+    })
+    return result
+  }
+  const speed = (l, t) => (angle(l, t + 0.1) - angle(l, t - 0.1)) / 0.2
+  const t = shoulder.pause - 2
+  assert.ok(speed(shoulder, t) > 0 && speed(shoulder, t) < speed(shoulder, t - 3) * 0.25)
+  assert.ok(speed(tip, t) > speed(shoulder, t) * 3)
+  assert.ok(speed(shoulder, t + 5) > speed(shoulder, t - 3))
+  for (let i = -6; i < 8; i += 0.1) assert.ok(speed(shoulder, t + i) > 0)
+})
+
+test('neighbouring tips lean together and the hanging blades fold below the upper ones', () => {
+  const n = new Night()
+  const bloom = (t) => n.seek(t * FPS).blooms[0]
+  const lean = neckLean(bloom(24), 24)
+  assert.ok(Math.abs(lean) > 0.003)
+  assert.equal(neckLean(bloom(70), 70), 0)
+  const blades = bloom(70).petals.filter((p) => p.j === 1)
+  const tip = (p) => {
+    const point = V()
+    trace(p, 70, p.flex, sections(p), (_, line, row) => {
+      if (line.v === 1) vertex(row, 0, 0, point)
+    })
+    return point
+  }
+  const turns = blades.map((p) => {
+    const v = tip(p)
+    const straight = tip({ ...p, sweep: 0 })
+    const deflection = v.z - tip({ ...p, radial: 0 }).z
+    if (p.radial > 0.6) assert.ok(deflection < -0.5)
+    if (p.radial < -0.6) assert.ok(deflection > 0.5)
+    return straight.cross(v).z / (v.x ** 2 + v.y ** 2)
+  })
+  for (const sign of [-1, 1])
+    assert.ok(turns.some((v, i) => sign * v > 0.08 && sign * turns[i + 1] > 0.08))
+  assert.equal(neckLean(bloom(24), 24), lean)
+  assert.deepEqual(bloom(70).petals.filter((p) => p.j === 1).map(tip), blades.map(tip))
+})
 
 test('a fork in the vascular map raises both ridges, preserving the water channel and the next blade', () => {
   const map = ribs(new Night().world.blooms[0].petals.slice(13, 15))

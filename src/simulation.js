@@ -21,7 +21,7 @@ import {
 } from './anatomy.js'
 import { breeze, disperse, smell } from './scent.js'
 import { dewPair, advanceWater } from './dew.js'
-import { canopy, bendPetals, neckLift } from './petals.js'
+import { canopy, bendPetals, neckLift, neckLean } from './petals.js'
 import { brush, carry, pollenPatch } from './pollen.js'
 import { probe, extension } from './proboscis.js'
 export { pollenPoint } from './pollen.js'
@@ -77,6 +77,7 @@ function plant(spec, t, env, nectar, canopy) {
   const flutter = 0.006 * Math.sin(1.58 * t + spec.lag) + env.gust * 0.04 * Math.sin(4.8 * t)
   // As tissue extends, its longer lever bends the neck towards the ground.
   const lift = neckLift(canopy, age) * spec.scale
+  const yaw = spec.yaw + sway * 0.7 + neckLean(canopy, age) * spec.scale
   const f = {
     id: spec.id,
     canopy,
@@ -85,7 +86,7 @@ function plant(spec, t, env, nectar, canopy) {
     open: smooth(15, 65, age),
     core: 0.53 + 0.47 * smooth(26, 59, age),
     pos: spec.base.clone().add(V(sway * 4.45, flutter * 1.22, sway * 0.94)),
-    q: new Quaternion().setFromEuler(new Euler(-spec.tilt - lift + flutter, spec.yaw + sway * 0.7, -sway, 'YXZ')),
+    q: new Quaternion().setFromEuler(new Euler(-spec.tilt - lift + flutter, yaw, -sway, 'YXZ')),
   }
   f.anther = inFlower(f, ANTHER)
   f.stigma = inFlower(f, STIGMA)

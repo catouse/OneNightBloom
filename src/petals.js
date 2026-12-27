@@ -91,12 +91,18 @@ export function layout(rng) {
       }
     }
   }
+  // Blades growing side by side share space even across whorls. Draw
+  // their tips into loose fans, while keeping every insertion fixed.
+  const phase = petals[0].phase
   for (const [i, p] of petals.entries()) {
     const count = layers[p.j][0]
     const left = petals[petals[i - 1]?.j === p.j ? i - 1 : i + count - 1]
     const right = petals[petals[i + 1]?.j === p.j ? i + 1 : i + 1 - count]
     p.left = ((p.a - left.a + TAU) % TAU) * 0.5
     p.right = ((right.a - p.a + TAU) % TAU) * 0.5
+    const sector = p.a - phase + 0.087 * p.j
+    p.sweep = 0.112 * sin(2 * sector) + 0.061 * sin(3 * sector + phase) + 0.21 * (p.right - p.left)
+    p.vigour = 0.57 * cos(2 * sector) - 0.23 * sin(3 * sector + phase) + 0.4 * p.lean
     // The inner whorls grow into the volume left by the preceding one.
     // Reserve more clearance where a shoulder lies under another blade.
     if (p.j < 2) continue
@@ -166,6 +172,10 @@ function section(p, v) {
     s,
     openAngle,
     budAngle,
+    // A travelling band of slower expansion lingers in the folded
+    // shoulder. The two margins reach it at different times.
+    pause: mix(p.start, p.end, 0.26 + 0.39 * v + 0.081 * sin(6 * v + p.phase) - 0.085 * p.vigour),
+    delay: (1.65 + 1.32 * p.flare) * (0.48 + 0.52 * Math.exp(-wrinkle * wrinkle)),
     half,
     curl,
     sweep: 0.13 * sin(p.phase + v * 3.7) * v + (p.j ? 0 : 0.093 * p.skew * sin(v * 4.8) * v),
@@ -278,7 +288,15 @@ export function trace(p, age, flex, lines, visit, last = lines.length - 1) {
   // The packed, tall anthers fill the middle of the young bud. This
   // support recedes as the walls grow long enough to clear them.
   const cradle = (0.22 + 0.31 * (1 - swelling)) * (1 - smooth(23, 43, age))
-  const size = ((0.72 + 0.128 * swelling + 0.152 * open) * p.len) / (lines.length - 1)
+  const segment = p.len / (lines.length - 1)
+  const size = 0.72 + 0.128 * swelling + 0.152 * open
+  const free = p.j ? 1 - smooth(0, 1, p.ballast || 0) : 0
+  const sweep = p.sweep * free * open
+  const radial = p.radial ?? -sin(p.a)
+  const hang = free * radial * (0.22 + 0.22 * p.droop)
+  // The lower outer lances yield to the mass of the expanding corolla.
+  const drape = p.j ? 0 : 0.26 * Math.max(0, radial) * smooth(p.end - 14, p.end + 1, age)
+  const vigour = free * p.vigour * (p.j === 3 ? 0.3 : 1)
   let r = 1.17 - 0.177 * p.j,
     z = -0.88 + p.j * 0.27
   const row = { open, flank: p.flank, crimp: 0, leftBend: 0, rightBend: 0, leftDrag: 0, rightDrag: 0 }
@@ -286,15 +304,21 @@ export function trace(p, age, flex, lines, visit, last = lines.length - 1) {
   // The margins hang first. The supporting rib relaxes only once
   // longitudinal growth slows and the tip is no longer under tension.
   const relaxed = p.tipFlex || 0
-  const loosenAt = (v) => smooth(p.start - 4 + 7 * v, p.end - 3.5 + 5 * v, age)
+  const localAge = (l) => {
+    if (!free) return age
+    const t = age - l.pause
+    return age - free * l.delay * (smooth(-4.7, 0, t) - smooth(0, 7.2, t))
+  }
+  const loosenAt = (v, t) => smooth(p.start - 4 + 7 * v, p.end - 3.5 + 5 * v, t)
   const caught = !p.j && margin ? margin[2].held : 0
   const bendAt = (l, u) =>
     mix(l.budAngle * (0.75 + 0.25 * swelling), l.openAngle, u) +
+    u * u * (hang * l.v * l.v + vigour * l.shoulder * 0.133 + drape * l.shoulder) +
     flex * l.v * (0.62 + 0.38 * l.v) -
     (p.held || 0) * l.shoulder -
     caught * l.outer * 0.81 +
     relaxed * l.tip * l.tip
-  function place(i, l, r, z, loosen, sd, cd) {
+  function place(i, l, r, z, t, loosen, sd, cd) {
     const v = l.v
     const held = margin
       ? margin[0].held * l.basal + margin[1].held * (1 - l.basal - l.outer) + margin[2].held * l.outer
@@ -306,11 +330,11 @@ export function trace(p, age, flex, lines, visit, last = lines.length - 1) {
     // A short, elastic bulge fades out. Only a compressed seam leaves a ridge.
     const begin = p.start + 9 * v,
       end = p.end - 10 + 8 * v
-    const release = smooth(begin - p.lead, end - p.lead, age)
+    const release = smooth(begin - p.lead, end - p.lead, t)
     // Unequal growth of the two margins leaves excess length on one side
     // of the rib. The travelling front reaches the tip last.
-    const spread = smooth(begin, end, age)
-    row.leftGrowth = (smooth(begin + p.lead, end + p.lead, age) - spread) * l.shoulder
+    const spread = smooth(begin, end, t)
+    row.leftGrowth = (smooth(begin + p.lead, end + p.lead, t) - spread) * l.shoulder
     row.rightGrowth = (release - spread) * l.shoulder
     row.ruffle = l.ruffle
     row.billow = l.arch * release * (1 - release) * (p.j ? 1.12 : 0.34)
@@ -330,7 +354,7 @@ export function trace(p, age, flex, lines, visit, last = lines.length - 1) {
     row.sd = sd
     row.cd = cd
     const twist = strain * v * 0.29 - caught * p.flank * l.outer * 0.46
-    const angle = p.a + l.sweep + loosen * l.hook + (1 - open) * v * 0.21 + twist
+    const angle = p.a + l.sweep + loosen * l.hook + (1 - open) * v * 0.21 + twist + sweep * v * loosen
     row.ca = cos(angle)
     row.sa = sin(angle)
     // A soft limit lets the contracting shoulders run into the tip
@@ -359,24 +383,27 @@ export function trace(p, age, flex, lines, visit, last = lines.length - 1) {
   }
   for (let i = 0; i <= last; i++) {
     const l = lines[i],
-      loosen = loosenAt(l.v),
+      t = localAge(l),
+      loosen = loosenAt(l.v, t),
       bend = bendAt(l, loosen)
+    const length = segment * (size + free * 0.082 * (loosen - open) + 0.071 * vigour * loosen)
     const sd = sin(bend),
       cd = cos(bend)
     if (i) {
-      r += size * sd
-      z += size * cd
+      r += length * sd
+      z += length * cd
     }
     // Inserted rows follow the same midrib segments as the moving dew,
     // but evaluate their own tangents, curl and transverse folds.
     if (l.inserts)
       for (const sub of l.inserts) {
-        const back = (l.v - sub.v) * size * (lines.length - 1)
-        const u = loosenAt(sub.v),
+        const back = (l.v - sub.v) * length * (lines.length - 1)
+        const time = localAge(sub),
+          u = loosenAt(sub.v, time),
           a = bendAt(sub, u)
-        place(i, sub, r - back * sd, z - back * cd, u, sin(a), cos(a))
+        place(i, sub, r - back * sd, z - back * cd, time, u, sin(a), cos(a))
       }
-    place(i, l, r, z, loosen, sd, cd)
+    place(i, l, r, z, t, loosen, sd, cd)
   }
 }
 
@@ -548,6 +575,18 @@ export function neckLift({ petals, mass }, age) {
   return 0.091 * (1 - moment / mass)
 }
 
+// Lateral torque is greatest while weight is shifting between sides.
+// Sample at the same instant as neck lift, including between physics steps.
+export function neckLean({ petals, mass }, age) {
+  if (age <= 0 || age >= 69) return 0
+  let moment = 0
+  for (const p of petals) {
+    const u = extension(p, age)
+    moment += p.weight * p.ca * 4 * u * (1 - u)
+  }
+  return 0.33 * moment / mass
+}
+
 export function bendPetals(f, p, drops) {
   const { age, canopy } = f
   const { petals, pairs } = canopy
@@ -570,15 +609,20 @@ export function bendPetals(f, p, drops) {
     petal.pressure = 0
     const shoulder = petal.inclination + petal.spread * 0.93 + petal.flex
     const radial = gravity.x * petal.ca + gravity.y * petal.sa
+    petal.radial = radial
     petal.down = cos(shoulder) * radial - sin(shoulder) * gravity.z
     petal.sag = 0.56 * petal.droop * petal.down
     petal.waterLoad = 0
+    if (petal.ballast) petal.ballast = Math.max(0, petal.ballast - 1 / (5 * FPS))
     for (const m of petal.margin) m.left = m.right = m.leftDrag = m.rightDrag = 0
   }
   if (drops)
     for (const drop of drops) {
       if (drop.place !== 'petal') continue
       const petal = petals[drop.petal]
+      // A wet midrib stays under tension. Relax it gradually after
+      // the last bead departs, independently of the immediate recoil.
+      petal.ballast = 1
       petal.waterLoad += drop.r ** 3 * smooth(0.51, 0.97, drop.v)
       petal.force -= 195 * drop.r ** 3 * drop.v * petal.sa * smooth(0.08, 0.68, f.open)
     }

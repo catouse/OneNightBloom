@@ -18,6 +18,7 @@ export function courtyard(plate) {
     foliage: { value: new T.Color() },
     throat: { value: new T.Color() },
     shadowDepth: { value: new T.Vector2() },
+    sensor: { value: new T.Vector4() },
   }
 }
 

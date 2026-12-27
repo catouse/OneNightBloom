@@ -64,25 +64,34 @@ function follicles(hairs) {
 // Light scattered through the distal part of a fibre depends on the
 // obscured source and the viewing angle. Keep the roots dark and matte.
 function silkLight(shader, sensor) {
-  shader.uniforms.sensor = { value: sensor }
+  shader.uniforms.sensor = sensor
+  const varyings = 'varying float vFine, vGrip; varying vec3 vSection;\n'
   shader.vertexShader =
-    'uniform vec2 sensor; attribute vec3 fibre; varying float vFine, vCoverage, vGrip;\n' +
+    'uniform vec4 sensor; attribute vec3 fibre; attribute vec4 shaftAxis;\n' +
+    varyings +
     shader.vertexShader.replace(
       '#include <project_vertex>',
       /* glsl */ `
       #include <project_vertex>
       vFine=fibre.x;
       vGrip=fibre.z;
-      // Integrate tips below the pixel pitch over a narrow footprint.
-      // Only expand their image on the sensor. Contact and shadow
-      // geometry continue to use the true taper.
-      float pixel=2.*abs(mvPosition.z)/max(1.,sensor.y*projectionMatrix[1][1]);
-      float halfWidth=fibre.y/max(1.e-8,pixel);
-      float closeUp=1.-smoothstep(1.9,4.3,-mvPosition.z);
-      float pad=closeUp*max(0.,.72+.46*vGrip-halfWidth);
-      if(fibre.y>0.)gl_Position.xy+=pixel*pad*normalize(transformedNormal).xy*
-        vec2(projectionMatrix[0][0],projectionMatrix[1][1]);
-      vCoverage=mix(1.-pad*1.24, max(.71,1.-pad*.45),vGrip);
+      float z=max(.001,abs(mvPosition.z));
+      float pixel=2.*z/max(1.,sensor.x*projectionMatrix[1][1]);
+      // Integrate the four-sided section across the projected shaft,
+      // not along the hair. Its wide and narrow axes twist independently
+      // of the camera. Allow for the part of the pupil below half resolution.
+      vec3 across=cross(normalMatrix*shaftAxis.xyz,mvPosition.xyz);
+      across*=inversesqrt(max(1.e-10,dot(across,across)));
+      float side=dot(normalize(transformedNormal),across);
+      float other=shaftAxis.w>0. ? .62 : 1./.62;
+      float halfWidth=fibre.y/pixel*max(abs(side),other*sqrt(max(0.,1.-side*side)));
+      float coc=sensor.w*max(0.,abs(z-sensor.y)-sensor.z)/max(z,.35*sensor.y);
+      float near=1.-smoothstep(2.,4.4,z);
+      float filterWidth=near*(.8+min(1.65,.33*coc));
+      float edge=fibre.y*side/pixel;
+      float pad=filterWidth*edge/max(.001,halfWidth);
+      gl_Position.xy+=pixel*pad*across.xy*vec2(projectionMatrix[0][0],projectionMatrix[1][1]);
+      vSection=vec3(edge+pad,halfWidth,filterWidth);
     `
     )
   const direct = T.ShaderChunk.lights_fragment_begin.replaceAll(
@@ -95,8 +104,20 @@ function silkLight(shader, sensor) {
     RE_Direct( directLight,`
   )
   shader.fragmentShader =
-    'varying float vFine, vCoverage, vGrip;\n' +
+    varyings +
     shader.fragmentShader
+      .replace(
+        '#include <clipping_planes_fragment>',
+        /* glsl */ `
+        #include <clipping_planes_fragment>
+        // Intersect the pixel footprint with [-radius, +radius]. A taper
+        // narrower than a pixel loses energy continuously down to zero.
+        float width=max(.001,vSection.z);
+        float reach=min(2.*vSection.y,vSection.y+width-abs(vSection.x));
+        float cover=mix(1.,clamp(reach/(2.*width),0.,1.),smoothstep(0.,.24,width));
+        if(cover<.025) discard;
+      `
+      )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
@@ -110,7 +131,7 @@ function silkLight(shader, sensor) {
       outgoingLight*=1.-vec3(.16,.26,.4)*vGrip;
       outgoingLight+=glow*sqrt(diffuseColor.rgb)*vFine*(.4+.6*edge+.68*vGrip);
       outgoingLight+=vGrip*vec3(1.,.77,.41)*(.023+.046*edge+reflectedLight.directSpecular);
-      diffuseColor.a*=vCoverage;
+      diffuseColor.a*=cover;
       #include <opaque_fragment>
     `
       )
@@ -124,6 +145,7 @@ export function coat(parent, hairs, material, exchange) {
   const normals = new Float32Array(rest.length)
   const colors = new Float32Array(rest.length)
   const fibre = new T.BufferAttribute(new Float32Array(rest.length), 3).setUsage(T.DynamicDrawUsage)
+  const axes = new T.BufferAttribute(new Int8Array((rest.length / 3) * 4), 4, true).setUsage(T.DynamicDrawUsage)
   const indices = []
   const rng = random(517)
   const point = V(),
@@ -139,8 +161,11 @@ export function coat(parent, hairs, material, exchange) {
     const base = i * shaftVertices
     const split = rng() < 0.32 && !down
     const twist = (rng() - 0.5) * (down ? 2.3 : 1.4)
-    const bow = (rng() - 0.5) * (down ? 0.037 : 0.019)
-    const lift = 0.002 + rng() * 0.009
+    // Short underfur seen end-on used to curl back on itself. Bound its
+    // transverse excursion by the free length, including on the shortest tufts.
+    const free = root.distanceTo(tip)
+    const bow = (rng() - 0.5) * Math.min(down ? 0.013 : 0.016, free * 0.145)
+    const lift = Math.min(0.002 + rng() * 0.009, free * 0.073)
     const worn = 0.67 + 0.47 * rng()
     const fork = base + shaftVertices - 2
     const end = fork + 1
@@ -157,6 +182,7 @@ export function coat(parent, hairs, material, exchange) {
         point.toArray(rest, fork * 3)
         for (const dest of [fork, end]) {
           fibre.setXY(dest, fine, 0)
+          axes.setXYZW(dest, tangent.x, tangent.y, tangent.z, 1)
           point
             .copy(tangent)
             .addScaledVector(n, 0.29)
@@ -179,6 +205,7 @@ export function coat(parent, hairs, material, exchange) {
       const radius = width.length() * (0.73 + 0.34 * (worn - 0.8)) * (1 - t ** 1.86) ** 1.12
       for (let side = 0; side < 4; side++) {
         fibre.setXY(k + side, fine, radius * (side % 2 ? 0.62 : 1))
+        axes.setXYZW(k + side, tangent.x, tangent.y, tangent.z, side % 2 ? -1 : 1)
         const axis = side % 2 ? narrow : wide
         const sign = side < 2 ? 1 : -1
         const offset = (k + side) * 3
@@ -186,7 +213,7 @@ export function coat(parent, hairs, material, exchange) {
           .copy(center)
           .addScaledVector(axis, sign * radius * (side % 2 ? 0.62 : 1))
           .toArray(rest, offset)
-        point.copy(axis).multiplyScalar(sign).addScaledVector(n, 0.28).normalize().toArray(normals, offset)
+        point.copy(axis).multiplyScalar(sign).toArray(normals, offset)
         const tint = 0.58 + 0.53 * t
         colors[offset] = tint * col.r
         colors[offset + 1] = tint * col.g
@@ -205,16 +232,17 @@ export function coat(parent, hairs, material, exchange) {
   const tint = new T.BufferAttribute(colors.slice(), 3).setUsage(T.DynamicDrawUsage)
   geometry.setAttribute('color', tint)
   geometry.setAttribute('fibre', fibre)
+  geometry.setAttribute('shaftAxis', axes)
+  const restAxes = axes.array.slice()
   const widths = fibre.array.slice()
   geometry.computeBoundingSphere()
   geometry.boundingSphere.radius += 0.16
   const shaft = material.clone()
-  shaft.side = T.DoubleSide
+  shaft.side = T.FrontSide
   shaft.roughness = 0.71
   shaft.emissive.set(0x2e2013)
-  const sensor = new T.Vector2()
-  shaft.transparent = shaft.forceSinglePass = true
-  shaft.onBeforeRender = (renderer) => renderer.getDrawingBufferSize(sensor)
+  const sensor = exchange?.sensor ?? { value: new T.Vector4() }
+  shaft.transparent = true
   shaft.onBeforeCompile = (shader) => silkLight(shader, sensor)
   exchange?.warm(shaft)
   const tuft = mesh(parent, geometry, shaft, false)
@@ -306,6 +334,7 @@ export function coat(parent, hairs, material, exchange) {
       turn.setFromUnitVectors(tangent, wide)
       for (let s = 0; s < (j === last ? 2 : 4); s++) {
         const offset = 3 * (base + j * 4 + s)
+        axes.setXYZ(offset / 3, wide.x, wide.y, wide.z)
         point
           .fromArray(rest, offset)
           .sub(baseLine[j])
@@ -405,6 +434,7 @@ export function coat(parent, hairs, material, exchange) {
       // not create extra anchors or take over the guard's contact shadow.
       const down = guard !== undefined
       const grain = bindings[guard ?? h]
+      const wetTip = !down && grain?.toShell && p.t - grain.deposited / FPS < 1.6
       let load = 0,
         arc = 0,
         reach = 0
@@ -424,7 +454,7 @@ export function coat(parent, hairs, material, exchange) {
           const recoil = share * 0.13 * Math.sin(Math.PI * 2 * u) * (1 - u) ** 2
           bent.addScaledVector(delta.subVectors(tip, grain.shed), recoil)
         }
-        if (load > 0) {
+        if (load > 0 || wetTip) {
           // The side of the socket is fixed even as the grain rolls. The
           // tines reach different heights on the flanks of the same grain.
           radial.subVectors(tip, grain.socket).projectOnPlane(n)
@@ -467,6 +497,13 @@ export function coat(parent, hairs, material, exchange) {
         bundle.load = Math.max(bundle.load, load)
         // Keep the unloaded socket direction for the slower camera return.
         bundle.stem.add(point.subVectors(grain.shed ?? grain.local, root).normalize())
+        if (wetTip) {
+          const marks = (bundle.marks ??= [])
+          marks.push({
+            pole: grip.clone().sub(grain.shed).applyQuaternion(grain.toShell).normalize(),
+            tip: onMoth(m, point.lerpVectors(bent, grip, load)),
+          })
+        }
       }
       if (load) {
         wrap(h, grain.shed ?? grain.local, reach, arc, load)
@@ -480,6 +517,8 @@ export function coat(parent, hairs, material, exchange) {
         if (curled[h]) {
           wet(h, 0)
           normal.array.set(normals.subarray(offset, offset + shaftVertices * 3), offset)
+          const first = h * shaftVertices * 4
+          axes.array.set(restAxes.subarray(first, first + shaftVertices * 4), first)
           curled[h] = 0
           changedNormals = true
         }
@@ -521,7 +560,7 @@ export function coat(parent, hairs, material, exchange) {
       motes.boundingSphere = null
     }
     if (changedPositions) position.needsUpdate = true
-    if (changedNormals) normal.needsUpdate = true
+    if (changedNormals) axes.needsUpdate = normal.needsUpdate = true
   }
 }
 

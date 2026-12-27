@@ -105,7 +105,7 @@ export function shutter(flowers, source) {
   const matrix = new T.Matrix4()
   let last
   // Run before the blades are deformed for the next frame.
-  return (p, w, rate) => {
+  function expose(p, w, rate) {
     const dt = p.t - last
     last = p.t
     if (!rate || !(dt > 0 && dt < 0.12 * rate)) return
@@ -130,4 +130,6 @@ export function shutter(flowers, source) {
     if (dust.visible) velocity.needsUpdate = dust.instanceMatrix.needsUpdate = true
     return layer
   }
+  expose.layer = layer
+  return expose
 }
