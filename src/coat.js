@@ -205,6 +205,9 @@ export function coat(parent, hairs, material) {
   tuft.name = 'Guard hairs'
   tuft.layers.enable(MICRO_CASTERS)
   const dust = residue(parent, GRAINS * 4)
+  const grit = residue(parent, GRAINS * 4)
+  grit.name = 'Carried powder'
+  grit.layers.enable(MICRO_CASTERS)
   const delta = V(),
     bent = V(),
     local = V(),
@@ -319,7 +322,7 @@ export function coat(parent, hairs, material) {
       patch.expandByPoint(point.copy(g.local).addScalar(reach))
       patch.expandByPoint(point.copy(g.local).addScalar(-reach))
     }
-    dust.count = 0
+    dust.count = grit.count = 0
     const align = f.q.clone().invert().multiply(m.q)
     const scale = f.scale * f.core
     if (!i) align.premultiply(antherBasis)
@@ -424,6 +427,18 @@ export function coat(parent, hairs, material) {
       }
       if (moved || deflected[h]) changedPositions = true
       deflected[h] = Number(moved)
+      if (grain?.picked != null && load > 0) {
+        // As the pocket clears, a few fragments lodge against the moving
+        // shaft. Its actual penultimate ring supports them during flight.
+        const pickup = smooth(0, 0.22, p.t - grain.picked / FPS)
+        const r = grain.radius * (0.058 + 0.083 * grain.patch) * pickup * load
+        if (r > 0.0001) {
+          const index = shaftVertices * h + 4 * (last - 1 - (h % 2)) + ((h + 1) % 4)
+          point.fromBufferAttribute(position, index)
+          narrow.fromBufferAttribute(normal, index)
+          instance(grit, grit.count++, point, r, r * 0.87, r, narrow)
+        }
+      }
       if (stain) {
         // Attach flakes to a vertex of the recovering shaft, not the
         // empty socket in which the grain used to sit.
@@ -434,8 +449,10 @@ export function coat(parent, hairs, material) {
         instance(dust, dust.count++, point, r, r, r, narrow)
       }
     }
-    dust.instanceMatrix.needsUpdate = true
-    dust.boundingSphere = null
+    for (const motes of [dust, grit]) {
+      motes.instanceMatrix.needsUpdate = true
+      motes.boundingSphere = null
+    }
     if (changedPositions) position.needsUpdate = true
     if (changedNormals) normal.needsUpdate = true
   }

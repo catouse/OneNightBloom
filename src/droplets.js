@@ -152,12 +152,28 @@ const fragmentShader =
       vec2 separation=(sampleAt-(.5+.5*clip.xy/clip.w))*.013;
       base.r=texture2D(previous,sampleAt-separation).r;
       base.b=texture2D(previous,sampleAt+separation).b;
+      // The projected refracted rays magnify a patch of skin smaller than
+      // the bead. Restore the local contrast lost to bilinear resampling,
+      // without sharpening silhouettes at the edge of the supporting sheet.
+      if(flying<.5 && small<.6){
+        vec2 px=1.65/vec2(textureSize(previous,0));
+        vec3 surround=.25*(texture2D(previous,sampleAt+px).rgb+texture2D(previous,sampleAt-px).rgb
+          +texture2D(previous,sampleAt+vec2(px.x,-px.y)).rgb+texture2D(previous,sampleAt-vec2(px.x,-px.y)).rgb);
+        base+=.72*smoothstep(.28,.79,nd)*clamp(base-surround,-.048,.048);
+      }
     }
     vec3 reflection=reflect(D,N)*mat3(viewMatrix);
     float fresnel=.021+.91*pow(1.-nd,5.);
     vec3 reflected=gardenReflection(reflection,1.24+3.3*small);
     reflected+=small*vec3(.105,.24,.32)*max(0.,reflection.y);
     vec3 water=base*vec3(.978,1.,1.014)*(.74+.302*nd-.06*contact);
+    if(moving>.5 && flying<.5){
+      // A shallow transmitted ray sees the dark margin of the cap. The
+      // garden reflection replaces it at grazing angles.
+      float flank=1.-smoothstep(.18,.72,nd);
+      water*=1.-.29*flank;
+      fresnel+=.125*flank*(1.-fresnel);
+    }
     // Downward reflections see the bright supporting petal or leaf.
     float below=max(0.,-dot(mat3(viewMatrix)*reflection,floorNormal))*(1.-flying);
     reflected=mix(reflected,base,.68*below);

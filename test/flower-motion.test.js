@@ -8,7 +8,7 @@ import { bladePose, leafPhase, receiver } from '../src/blade.js'
 import { dewPass } from '../src/droplets.js'
 import { courtyard } from '../src/courtyard.js'
 import { framing } from '../src/camera.js'
-import { cuticle, ribs } from '../src/tissue.js'
+import { cuticle, ribs, wetTrack } from '../src/tissue.js'
 
 test('each blade carries its own vessels and moisture as slack is taken up and restored on rewind', () => {
   const n = new Night()
@@ -246,6 +246,41 @@ test('moving the gust changes water contact times and landing point, and replay 
   n.seek(29 * FPS)
   n.act('light', 0.6)
   assert.deepEqual(n.seek(51 * FPS).water, calm)
+})
+
+test('the wet film follows the travelled strip, dries in place and rewinds with the same gust', () => {
+  const n = new Night()
+  const id = n.world.water.drops[0].petal
+  const film = wetTrack(id)
+  function draw(t) {
+    const flower = sample(n.seek(t * FPS)).flowers[0]
+    film.update(flower.water.track, flower.age)
+    return film.map.image.data.slice()
+  }
+  const at = (v) => Math.round(v * (film.map.image.width - 1))
+  assert.ok(!draw(35).some(Boolean))
+  assert.equal(film.active.value, -1)
+  const moving = draw(40)
+  assert.equal(film.active.value, id)
+  assert.ok(moving[at(0.47)] > 0 && moving[at(0.47)] < moving[at(0.6)])
+  assert.equal(moving[at(0.68)], 0)
+  assert.ok(draw(41).subarray(at(0.48), at(0.68)).every(Boolean))
+  const airborne = draw(44.4)
+  assert.equal(airborne[at(0.47)], 0)
+  assert.ok(airborne[at(0.95)] > 0)
+  assert.ok(!draw(50).some(Boolean))
+  assert.equal(film.active.value, -1)
+  assert.deepEqual(draw(40), moving)
+  n.seek(34 * FPS)
+  n.act('wind')
+  const early = draw(40)
+  assert.ok(early[at(0.68)] > moving[at(0.68)])
+  assert.ok(early[at(0.47)] < moving[at(0.47)])
+  draw(29)
+  assert.deepEqual(draw(40), early)
+  draw(29)
+  n.act('light', 0.32)
+  assert.deepEqual(draw(40), moving)
 })
 
 test('a jammed margin stores curvature, springs past rest and settles as the neck dips', () => {

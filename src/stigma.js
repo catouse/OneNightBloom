@@ -1,6 +1,7 @@
 import * as T from 'three'
 import { FPS, GRAINS, LOBE, STIGMA, STIGMA_OFFSET, V, TAU, flowers, random, onMoth, smooth } from './anatomy.js'
 import { tube, combine, instance, instances, surface, MICRO_CASTERS, Y } from './geometry.js'
+import { residue } from './pollenkitt.js'
 
 const { cos, sin } = Math
 const lobe = STIGMA.clone().sub(STIGMA_OFFSET)
@@ -19,7 +20,8 @@ function menisci(core, dew) {
     [0.84, 0.54],
   ]
   const tint = []
-  const shape = surface(profile.length - 1, 52, (u, v) => {
+  const sides = 52
+  const shape = surface(profile.length - 1, sides, (u, v) => {
     const a = u * TAU
     const [r, h] = profile[Math.round(v * (profile.length - 1))]
     const edge = 0.12 * sin(3 * a + 1.5 * v) + 0.062 * cos(7 * a) + 0.04 * sin(11 * a - v)
@@ -56,12 +58,18 @@ function menisci(core, dew) {
   film.instanceMatrix.setUsage(T.DynamicDrawUsage)
   film.count = 0
   film.boundingSphere = new T.Sphere(STIGMA.clone(), 0.45)
+  const fragments = residue(core, GRAINS * 3)
+  fragments.name = 'Trapped powder'
+  fragments.boundingSphere = film.boundingSphere
+  fragments.layers.enable(MICRO_CASTERS)
+  const contact = V()
+  const transform = new T.Matrix4()
   const axis = V(),
     seat = V()
   const pose = new T.Quaternion(),
     twist = new T.Quaternion()
   return (contacts) => {
-    film.count = 0
+    film.count = fragments.count = 0
     for (const g of contacts) {
       if (!g.wet) continue
       axis.subVectors(g.local, lobe).divide(LOBE).divide(LOBE).normalize()
@@ -70,8 +78,20 @@ function menisci(core, dew) {
       const width = g.r * (0.38 + 0.62 * g.wet)
       const height = g.r * (0.08 + 0.92 * g.wet)
       instance(film, film.count++, seat, width, height, width, pose)
+      // As the guard hairs let go, a few chips are caught on the liquid
+      // skirt. Carry them on the very same vertices as the film spreads.
+      film.getMatrixAt(film.count - 1, transform)
+      const count = 1 + Math.floor(3 * g.patch)
+      for (let j = 0; j < count; j++) {
+        const col = Math.floor(sides * ((g.patch * 7 + j * 0.382) % 1))
+        const k = (sides + 1) * (2 + j) + col
+        contact.fromBufferAttribute(shape.attributes.position, k).applyMatrix4(transform)
+        const size = g.r * (0.074 + 0.048 * g.patch) * smooth(0, 0.11, g.wet) / (1 + 0.32 * j)
+        if (size > 0.0001) instance(fragments, fragments.count++, contact, size, size, size, pose)
+      }
     }
     film.instanceMatrix.needsUpdate = true
+    fragments.instanceMatrix.needsUpdate = true
   }
 }
 

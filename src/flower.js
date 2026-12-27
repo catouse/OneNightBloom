@@ -1,9 +1,9 @@
 import * as T from 'three'
-import { NECTAR, V, smooth, mix, random, clamp } from './simulation.js'
+import { ANTHER, NECTAR, V, smooth, mix, random, clamp } from './simulation.js'
 import { mesh, ellipsoid } from './geometry.js'
 import { stigma } from './stigma.js'
 import { filamentBed } from './filaments.js'
-import { petalMaterial } from './tissue.js'
+import { petalMaterial, wetTrack } from './tissue.js'
 import { layout, waterPetal, sections, refine, fold, vertex, trace, tension, ROWS, COLS } from './petals.js'
 
 const color = (v) => new T.Color(v)
@@ -237,12 +237,15 @@ function corolla(parent, silk, rng, second, dew) {
   geometry.setIndex(indices)
   geometry.boundingSphere = new T.Sphere(V(0, 0, 1), 16.4)
   const { shade, exchange } = shelter(petals, rows, cols, geometry.attributes)
-  const material = petalMaterial(silk, dew, petals, exchange)
+  const groove = waterPetal(petals)
+  const trail = wetTrack(second ? -1 : groove)
+  const material = petalMaterial(silk, dew, petals, exchange, trail)
   const model = mesh(parent, geometry, material)
   let lastCanopy, lastRevision
   const point = V()
   function grow(f) {
     const { canopy, age } = f
+    if (f.water) trail.update(f.water.track, age)
     if (canopy === lastCanopy && lastRevision === canopy.revision) return false
     lastCanopy = canopy
     lastRevision = canopy.revision
@@ -308,7 +311,7 @@ function corolla(parent, silk, rng, second, dew) {
     }
     return { depth: sum / weight, reveal: smooth(1.97, 4.1, aperture / count) }
   }
-  return { grow, at, model, exchange, meter, groove: waterPetal(petals) }
+  return { grow, at, model, exchange, meter, groove }
 }
 
 const ivory = new T.MeshStandardMaterial({ color: 0xffdf8d, roughness: 0.55, emissive: 0x45230a })
@@ -340,7 +343,7 @@ export function createFlower(scene, maps, second, seed, dew) {
   group.userData.subject = second ? 'second' : 'first'
   core.userData.subject = second ? 'secondCore' : 'core'
   const petals = corolla(group, maps.silk, rng, second, dew)
-  const { tips, holds, dust, hairs, press, bead, film, unfurl } = stamens(
+  const { tips, holds, dust, hairs, press, bead, film, unfurl, powder } = stamens(
     core,
     rng,
     second,
@@ -393,6 +396,8 @@ export function createFlower(scene, maps, second, seed, dew) {
     dust.visible = distance < 27
     hairs.visible = distance < 18
     if (film) film.visible = hairs.visible
+    if (powder)
+      powder.visible = camera.position.distanceTo(core.localToWorld(normal.copy(ANTHER))) < 6 * camera.zoom
   }
   return { group, core, tips, holds, update, detail, petals }
 }

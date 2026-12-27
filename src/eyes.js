@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { reflectedGarden } from './courtyard.js'
-import { V, TAU, inFlower, onMoth, eyeCenter, eyeAxis, random, smooth } from './anatomy.js'
+import { V, TAU, inFlower, onMoth, headPoint, eyeCenter, eyeAxis, random, smooth } from './anatomy.js'
 import { mesh, surface, MICRO_CASTERS } from './geometry.js'
 
 const { sin, cos } = Math
@@ -215,7 +215,7 @@ export function eyes(head, field, fine) {
   })
   for (const side of [-1, 1]) fine.push(orbit(head, side, eye))
   return (p) => {
-    const head = onMoth(p.moth, eyeCenter(0))
+    const head = onMoth(p.moth, headPoint(p.moth, eyeCenter(0)))
     p.flowers.forEach((f, i) => {
       const center = inFlower(f, V(0, 0, 3.7)).sub(head)
       const radius = f.scale * (1 + 8.6 * f.open)

@@ -2,9 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import * as T from 'three'
 import { Viewer, framing, visibleHit } from '../src/camera.js'
-import { Night, FPS, sample, pollenPoint, V, onMoth, inFlower } from '../src/simulation.js'
+import { Night, FPS, GRAINS, MOUTH, sample, pollenPoint, V, onMoth, inFlower } from '../src/simulation.js'
+import { root, sensor, tip } from '../src/scent.js'
 import { wings } from '../src/wings.js'
-import { proboscisPoint } from '../src/proboscis.js'
+import { proboscisPoint, proboscisRadius } from '../src/proboscis.js'
 import { coat, shaftVertices } from '../src/coat.js'
 import { createFlower } from '../src/flower.js'
 import { createMoth, createPollen } from '../src/moth.js'
@@ -554,6 +555,71 @@ test('the proboscis pays out from the base and retracts continuously, including 
   assert.equal(inspect(74.3), 0)
 })
 
+test('the moth checks its reach, backs off and finds the nectar without crossing the coils', () => {
+  const night = new Night()
+  const at = (t) => sample(night.seek(t * FPS))
+  const a = at(72.3).moth
+  const b = at(72.4).moth
+  assert.equal(a.reach, b.reach)
+  assert.ok(a.tip.distanceTo(b.tip) > 0.03)
+  assert.ok(at(73).moth.reach > b.reach)
+  const gap = (p) => p.moth.tip.distanceTo(p.flowers[0].nectar)
+  const first = gap(at(74.15))
+  assert.ok(first > 0.05 && gap(at(74.35)) > first + 0.12)
+  assert.ok(gap(at(75)) < 0.001)
+  const path = Array.from({ length: 129 }, () => V())
+  const radii = path.map((_, i) => (i >= 126 ? 0.029 : proboscisRadius(i / 128)))
+  function inspect(m) {
+    let length = 0
+    for (let i = 0; i < path.length; i++) {
+      const p = proboscisPoint(m.tube, i / 128, path[i])
+      if (i) length += p.distanceTo(path[i - 1])
+      // Leave room for both tapered walls and the terminal brush.
+      for (let k = 0; k < i - 4; k++) {
+        if (p.distanceToSquared(path[k]) < (radii[i] + radii[k]) ** 2)
+          assert.fail('overlapping turns at rings ' + k + ' and ' + i)
+      }
+    }
+    assert.ok(Math.abs(length - 5.53) < 0.02)
+  }
+  for (const t of [70, 72.3, 73, 74.15, 74.35, 75, 81.35, 103.3, 105, 112.55]) inspect(at(t).moth)
+  // Compare the two descriptions of the same instant across an abort.
+  at(72.5)
+  night.act('wind')
+  const step = night.seek(73 * FPS).since
+  assert.equal(night.world.state, 'withdraw')
+  const before = sample(night.seek(step - 1), step / FPS).moth
+  const after = sample(night.seek(step)).moth
+  for (let i = 0; i <= 128; i++) {
+    assert.ok(proboscisPoint(before.tube, i / 128).distanceTo(proboscisPoint(after.tube, i / 128)) < 1e-6)
+  }
+  for (let i = 0; i <= 90; i += 3) inspect(sample(night.seek(step + i)).moth)
+})
+
+test('the turning head carries the mouth and both scent receptors while the feet land in sequence', () => {
+  const { at, moth } = visit()
+  const head = moth.group.getObjectByName('Head')
+  const abdomen = moth.group.getObjectByName('Abdomen')
+  for (const t of [72.3, 74.25, 75.6, 81.34, 104.7, 106]) {
+    const p = at(t)
+    const m = p.moth
+    assert.ok(head.localToWorld(MOUTH.clone()).distanceTo(m.mouth) < 1e-8)
+    for (const side of [-1, 1]) {
+      const antenna = head.getObjectByName(side < 0 ? 'Left antenna' : 'Right antenna')
+      const end = antenna.localToWorld(tip(side).sub(root(side)))
+      assert.ok(end.distanceTo(sensor(p, side)) < 1e-8)
+    }
+    const hinge = V(0.54, 0, 0)
+    assert.ok(abdomen.localToWorld(hinge.clone()).distanceTo(onMoth(m, hinge)) < 0.01)
+  }
+  const touched = (t) => at(t).flowers[0].canopy.feet.map((f) => f.load > 0)
+  assert.deepEqual(touched(74), Array(6).fill(false))
+  assert.deepEqual(touched(74.25), [true, true, false, true, true, false])
+  assert.deepEqual(touched(74.5), Array(6).fill(true))
+  const m = at(74.85).moth
+  assert.ok(m.balance > 0 && m.feel < 0)
+})
+
 test('the withdrawing proboscis clears the tracked grain even between simulation steps after a crosswind', () => {
   const n = new Night()
   n.seek(86 * FPS)
@@ -578,7 +644,7 @@ test('both exposed corneas can be picked, with scales and spiracles reserved for
   const { moth, night, at } = visit()
   const p = at(64)
   const camera = new T.PerspectiveCamera()
-  const fine = moth.group.children.filter((o) => o.name === 'Orbital scales')
+  const fine = moth.group.getObjectsByProperty('name', 'Orbital scales')
   assert.equal(fine.length, 2)
   fine.push(moth.group.getObjectByName('Spiracles'), moth.group.getObjectByName('Sensilla'))
   camera.position.copy(p.moth.pos).add(V(0, 0, 48))
@@ -706,17 +772,90 @@ test('grains roll into actual guard hairs, leave a stain and bend the receptive 
   assert.deepEqual(film.instanceMatrix.array.subarray(0, film.count * 16), necks)
 })
 
+test('powder piles flank the moving brush and replay identically when opening a late shot first', () => {
+  const { at, flowers, night, moth } = visit()
+  const anchor = flowers[0].core.getObjectByName('Loose anther powder')
+  const grit = moth.group.getObjectByName('Carried powder')
+  const hair = moth.group.getObjectByName('Guard hairs').geometry.attributes.position
+  at(74)
+  const rest = anchor.instanceMatrix.array.slice()
+  const sizes = Array.from({ length: anchor.count }, (_, j) =>
+    V()
+      .fromArray(rest, 16 * j + 4)
+      .length()
+  )
+  assert.ok(Math.min(...sizes) * 8 < Math.max(...sizes))
+  assert.ok(Math.max(...sizes) < Math.min(...night.world.pollen.map((g) => g.radius)))
+  assert.equal(grit.count, 0)
+  const moved = () =>
+    sizes.filter(
+      (_, i) =>
+        V()
+          .fromArray(rest, 16 * i + 12)
+          .distanceTo(V().fromArray(anchor.instanceMatrix.array, 16 * i + 12)) > 0.0001
+    ).length
+  at(75.6)
+  const picking = moved()
+  assert.ok(picking > 0)
+  at(77.2)
+  assert.ok(night.world.pollen[0].rake.back > 0 && night.world.pollen[0].rake.forward > 0)
+  assert.ok(moved() > picking && moved() < anchor.count)
+  assert.equal(night.world.pollen.length, GRAINS)
+  const later = at(86)
+  assert.ok(grit.count > 0 && grit.count <= 4 * night.world.pollen.filter((g) => g.picked).length)
+  const ends = new Set()
+  for (let k = 0; k < hair.count; k += shaftVertices)
+    for (let j = shaftVertices - 10; j < shaftVertices; j++)
+      ends.add(
+        V()
+          .fromBufferAttribute(hair, k + j)
+          .toArray()
+          .join()
+      )
+  for (let j = 0; j < grit.count; j++)
+    assert.ok(
+      ends.has(
+        V()
+          .fromArray(grit.instanceMatrix.array, 16 * j + 12)
+          .toArray()
+          .join()
+      )
+    )
+  const swept = anchor.instanceMatrix.array.slice()
+  at(108)
+  assert.deepEqual(anchor.instanceMatrix.array, swept)
+  const tex = new T.Texture()
+  const fresh = createFlower(new T.Scene(), { silk: tex, pollen: tex }, false, night.seed, {
+    reserve() {},
+    put() {},
+  })
+  fresh.update(later.flowers[0])
+  assert.deepEqual(fresh.core.getObjectByName('Loose anther powder').instanceMatrix.array, swept)
+  at(73)
+  assert.equal(grit.count, 0)
+  assert.deepEqual(anchor.instanceMatrix.array, rest)
+  at(86)
+  assert.deepEqual(anchor.instanceMatrix.array, swept)
+  at(76)
+  night.act('wind')
+  at(86)
+  assert.notDeepEqual(anchor.instanceMatrix.array, swept)
+  assert.equal(night.world.pollen.length, GRAINS)
+})
+
 test('residue stays on the brushed surfaces while a deposited grain gradually wets and replays', () => {
   const { at, night, flowers, moth } = visit()
   const powder = flowers[0].core.getObjectByName('Pollen residue')
   const stains = moth.group.getObjectByName('Pollen residue')
   const coat = moth.group.getObjectByName('Guard hairs').geometry.attributes.position
   const film = flowers[1].core.getObjectByName('Wetting fronts')
+  const trapped = flowers[1].core.getObjectByName('Trapped powder')
   at(85)
   assert.equal(powder.count, 3 * night.world.pollen.filter((g) => g.imprint).length)
   const marks = powder.instanceMatrix.array.slice(0, powder.count * 16)
   assert.equal(stains.count, 0)
   assert.equal(film.count, 0)
+  assert.equal(trapped.count, 0)
   const read = (t) => {
     at(t)
     assert.equal(film.count, night.world.pollen.filter((g) => g.deposited && g.deposited < t * FPS).length)
@@ -730,6 +869,18 @@ test('residue stays on the brushed surfaces while a deposited grain gradually we
   assert.ok(onset.x < rising.x && rising.x < settled.x)
   assert.ok(onset.y < rising.y && rising.y < settled.y)
   assert.deepEqual(read(114), settled)
+  assert.ok(trapped.count >= film.count && trapped.count <= film.count * 3)
+  const rim = []
+  const place = new T.Matrix4()
+  const surface = film.geometry.attributes.position
+  for (let i = 0; i < film.count; i++) {
+    film.getMatrixAt(i, place)
+    for (let j = 0; j < surface.count; j++) rim.push(V().fromBufferAttribute(surface, j).applyMatrix4(place))
+  }
+  for (let i = 0; i < trapped.count; i++) {
+    const point = V().fromArray(trapped.instanceMatrix.array, i * 16 + 12)
+    assert.ok(rim.some((v) => v.distanceTo(point) < 1e-6))
+  }
   assert.deepEqual(powder.instanceMatrix.array.subarray(0, powder.count * 16), marks)
   assert.ok(stains.count > 0)
   const vertices = new Set()
@@ -744,7 +895,7 @@ test('residue stays on the brushed surfaces while a deposited grain gradually we
       )
     )
   at(71)
-  assert.equal(stains.count + powder.count + film.count, 0)
+  assert.equal(stains.count + powder.count + film.count + trapped.count, 0)
   assert.deepEqual(read(106), rising)
 })
 

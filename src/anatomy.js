@@ -29,7 +29,13 @@ export const flowers = [
 export const ANTHER = V(2.48, -0.77, 6.14)
 export const STIGMA = V(0.21, 0.96, 7.24)
 export const COAT = V(-0.275, -0.746, 0.18)
+export const NECK = V(-0.725, 0.045, 0)
 export const MOUTH = V(-1.35, -0.23, 0.055)
+export const headPoint = (m, point) => point.clone().sub(NECK).applyQuaternion(m.head).add(NECK)
+// The forelegs reach first. The trailing side and rear pair are still
+// folding into position while the first claws start to bear weight.
+export const plantAt = (i) => 0.764 + 0.044 * (i % 3) + (i < 3 ? 0.032 : 0)
+export const footReach = (support, i) => smooth(0.045 + 0.09 * (i % 3) + (i < 3 ? 0.067 : 0), plantAt(i), support)
 export const eyeCenter = (side) => V(-1.202, 0.094, 0.344 * side)
 export const eyeAxis = (side) => V(-0.36, 0.086, 0.935 * side).normalize()
 export const ANTHER_OFFSET = V(-0.024, 0.074, 0.109)

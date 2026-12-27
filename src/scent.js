@@ -1,4 +1,4 @@
-import { FPS, TAU, V, inFlower, onMoth, smooth } from './anatomy.js'
+import { FPS, TAU, V, headPoint, inFlower, onMoth, smooth } from './anatomy.js'
 
 // A puff represents a short emission from the throat, not a visible grain.
 // Its Gaussian width grows as it is transported through the courtyard.
@@ -61,19 +61,19 @@ export function concentration(stream, pos) {
 // The same sweep is used for the two rendered antennae and for sampling.
 export const root = (side) => V(-1.3, 0.29, 0.19 * side)
 export const tip = (side) => V(-3.17, 1.07, 1.195 * side)
-export function antenna(t, side, support) {
-  const yaw = side * (0.104 * sin(t * 0.81 * TAU + side * 0.6) - support * 0.13)
-  const pitch = 0.082 * sin(t * 3.5 + side * 1.9) + 0.11 * support
+export function antenna(t, side, { support, feel }) {
+  const yaw = side * (0.104 * sin(t * 0.81 * TAU + side * 0.6) - support * 0.13) + 0.108 * feel
+  const pitch = 0.082 * sin(t * 3.5 + side * 1.9) + 0.11 * support + (0.045 + 0.034 * side) * feel
   return { yaw, pitch }
 }
 export function sensor(p, side) {
-  const { yaw, pitch } = antenna(p.t, side, p.moth.support)
+  const { yaw, pitch } = antenna(p.t, side, p.moth)
   const base = root(side)
   const end = tip(side)
     .sub(base)
     .applyAxisAngle(V(0, 0, 1), pitch)
     .applyAxisAngle(V(0, 1, 0), yaw)
-  return onMoth(p.moth, end.add(base))
+  return onMoth(p.moth, headPoint(p.moth, end.add(base)))
 }
 
 export function smell(w, p) {

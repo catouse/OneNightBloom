@@ -17,12 +17,13 @@ import {
   inFlower,
   onMoth,
   poseRotation,
+  plantAt,
 } from './anatomy.js'
 import { breeze, disperse, smell } from './scent.js'
 import { dewPair, advanceWater } from './dew.js'
 import { canopy, bendPetals, neckLift } from './petals.js'
 import { brush, carry, pollenPatch } from './pollen.js'
-import { probe } from './proboscis.js'
+import { probe, extension } from './proboscis.js'
 export { pollenPoint } from './pollen.js'
 export * from './anatomy.js'
 
@@ -169,7 +170,7 @@ function motion(w, t, env, plants) {
     case 'probe': {
       const u = smooth(0, 3.9, dt)
       fromStart(u)
-      reach = smooth(0.1, 3.74, dt)
+      reach = extension(dt, w.phaseOffset + i)
       support = smooth(1.35, 3.9, dt)
       break
     }
@@ -193,6 +194,7 @@ export function sample(w, t = w.step / FPS) {
   // A disturbed take-off can change the next destination while feet still touch the old bloom.
   moth.bank = V(0, 1, 0).applyQuaternion(moth.q).z
   moth.supportTarget = w.state === 'probe' || w.state === 'sip' ? w.target : w.supportTarget
+  plants[0].water = w.water
   plants[0].pollen = plants[1].pollen = w.pollen
   if (moth.supportTarget != null && moth.support > 0.35) plants[moth.supportTarget].visitor = moth
   probe(moth, w, plants[w.target].nectar, t)
@@ -241,6 +243,7 @@ function transition(w, state, p, target = w.target) {
     w.velocity.set(0, 0, 0)
   }
   if (state === 'probe') {
+    w.probeAt = w.step
     w.learned = target
     w.perch = w.bias[target] * 0.13 + 0.083 * Math.sin(p.t * 1.71 + w.phaseOffset)
   }
@@ -333,11 +336,11 @@ function steer(w, p) {
 // flower recover independently while the moth flies to the next.
 function bearWeight(blooms, { t, moth }) {
   for (let j = 0; j < blooms.length; j++) {
-    const support = j === moth.supportTarget ? smooth(0.89, 1, moth.support) : 0
     for (let i = 0; i < 6; i++) {
       const foot = blooms[j].feet[i]
+      const support = j === moth.supportTarget ? smooth(plantAt(i), 1, moth.support) : 0
       if (!support && !foot.load && !foot.speed) continue
-      const shift = 0.91 - 0.16 * Math.sin(t * 3.72 + i * 2.43)
+      const shift = 0.91 - 0.16 * Math.sin(t * 3.72 + i * 2.43) + 0.12 * moth.balance * (1 - (i % 3))
       foot.speed += ((support * shift - foot.load) * (56 + 4 * i) - 12 * foot.speed) / FPS
       foot.load += foot.speed / FPS
       if (!support && Math.abs(foot.load) + Math.abs(foot.speed) < 0.0001) foot.load = foot.speed = 0

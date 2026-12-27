@@ -1,5 +1,33 @@
 import * as T from 'three'
-import { clamp, mix, random, smooth } from './anatomy.js'
+import { FPS, clamp, mix, random, smooth } from './anatomy.js'
+import { TRACK } from './dew.js'
+
+// Sample a short-lived film along the travelled portion of the midrib. Its
+// clock is the simulation's, so scrubbing, pausing and slow motion agree.
+export function wetTrack(blade) {
+  const data = new Uint8Array(TRACK)
+  const map = new T.DataTexture(data, TRACK, 1, T.RedFormat)
+  map.minFilter = map.magFilter = T.LinearFilter
+  map.needsUpdate = true
+  const active = { value: -1 }
+  function update(track, time) {
+    let wet = false
+    for (let k = 0; k < TRACK; k++) {
+      const age = time - track[k] / FPS
+      data[k] = track[k] < 0 || age < 0 ? 0 : Math.round(255 * smooth(5.4, 0.06, age))
+      if (data[k]) wet = true
+    }
+    // A rounded advancing edge under the crown rather than a cut at a
+    // texture row. Use the newest passage when two contact patches meet.
+    if (wet) {
+      for (let i = 1; i < TRACK; i++) data[i] = Math.max(data[i], data[i - 1] - 32)
+      for (let i = TRACK - 2; i >= 0; i--) data[i] = Math.max(data[i], data[i + 1] - 32)
+    }
+    active.value = wet ? blade : -1
+    if (wet) map.needsUpdate = true
+  }
+  return { map, active, update }
+}
 
 // The first pair of channels describes fine capillaries. The other two tile at
 // microscopic scale. All four are linear data and share one mip chain.
@@ -13,16 +41,18 @@ export function tissueMap() {
 
   // A strand grows out of its parent, tapers and forks. The soft shoulder
   // drives relief, the narrower core filters transmitted light.
-  function vein(x0, y0, x1, y1, radius, order) {
+  function vein(x0, y0, x1, y1, radius, order, joins = false) {
     const path = []
     const phase = rng() * 6.28
+    const bow = (rng() - 0.5) * Math.min(21, (y1 - y0) * 0.24)
     for (let y = y0; y <= y1; y++) {
       const t = (y - y0) / (y1 - y0)
-      const drift = Math.sin(Math.PI * t) * (Math.sin(y * 0.024 + phase) * 1.4 + Math.sin(y * 0.06 - phase) * 0.45)
-      const x = mix(x0, x1, t * (1.65 - 0.65 * t)) + drift
+      const drift =
+        Math.sin(Math.PI * t) * (bow + Math.sin(y * 0.032 + phase) * 2.7 + Math.sin(y * 0.13 - phase) * 0.61)
+      const x = mix(x0, x1, joins ? t * t * (3 - 2 * t) : t * (1.65 - 0.65 * t)) + drift
       path.push(x)
-      const w = radius * (1 - 0.59 * t)
-      const fade = smooth(0, 0.07, t) * (1 - smooth(0.7, 1, t))
+      const w = radius * (joins ? 1 - 0.23 * Math.sin(Math.PI * t) : 1 - 0.59 * t)
+      const fade = joins ? 1 : (order === 2 ? smooth(0, 0.07, t) : 1) * (1 - smooth(0.57, 1, t))
       for (let i = Math.max(0, Math.floor(x - 3 * w)); i <= Math.min(width - 1, x + 3 * w); i++) {
         const z = ((i - x) / w) ** 2
         const k = 4 * (y * width + i)
@@ -31,17 +61,19 @@ export function tissueMap() {
         data[k + 1] = Math.max(data[k + 1], 255 * value * Math.exp(-0.39 * z))
       }
     }
-    if (!order) return
-    for (let y = y0 + 24; y < y1 - 25; y += Math.floor(39 + rng() * 82)) {
+    if (!order) return path
+    for (let y = y0 + 17; y < y1 - 25; y += Math.floor(27 + rng() * 71)) {
       const j = Math.min(y1, y + Math.floor((y1 - y0) * (0.13 + 0.31 * rng())))
       const side = rng() < 0.5 ? -1 : 1
-      vein(path[y - y0], y, path[j - y0] + side * (6 + rng() * 13) * order, j, radius * 0.54, order - 1)
+      vein(path[y - y0], y, path[j - y0] + side * (6 + rng() * 13) * order, j, radius * 0.59, order - 1)
     }
+    return path
   }
+  let neighbour
   for (let i = -6; i <= 6; i++) {
-    const start = width / 2 + i * 29
-    const end = width / 2 + i * 42 + (rng() - 0.5) * 21
-    vein(
+    const start = width / 2 + i * 29 + (rng() - 0.5) * 16
+    const end = width / 2 + i * 40 + (rng() - 0.5) * 21
+    const trunk = vein(
       start,
       0,
       end,
@@ -49,18 +81,30 @@ export function tissueMap() {
       i ? 1.7 + rng() * 1.2 : 4.1,
       2
     )
+    // Some branches rejoin a neighbouring strand. Both ends meet its
+    // actual winding centreline. Other branches taper out in the tissue.
+    if (neighbour) {
+      const last = Math.min(trunk.length, neighbour.length) - 1
+      for (let y = Math.floor(85 + 118 * rng()); y < last - 72; y += Math.floor(60 + 138 * rng())) {
+        const end = Math.min(last, y + Math.floor(42 + 119 * rng()))
+        const [a, b] = rng() > 0.5 ? [trunk, neighbour] : [neighbour, trunk]
+        vein(a[y], y, b[end], end, 0.93 + 0.64 * rng(), 1, true)
+      }
+    }
+    neighbour = trunk
   }
 
   // Periodic, elongated epidermal cells. Use a jittered set of nuclei and
   // the two closest distances for the soft dome and the seam between cells.
-  const cols = 30,
-    rows = 32
-  const cells = Array.from({ length: cols * rows }, () => [0.13 + rng() * 0.74, 0.13 + rng() * 0.74, rng()])
+  const cols = 24,
+    rows = 30
+  const cells = Array.from({ length: cols * rows }, () => [0.06 + rng() * 0.88, 0.06 + rng() * 0.88, rng()])
   for (let y = 0; y < height / 2; y++) {
-    const v = (2 * y * rows) / height
-    const bend = 0.24 * Math.sin((Math.PI * v) / 4)
+    const row = (2 * y * rows) / height
+    const bend = 0.38 * Math.sin((Math.PI * row) / 5) + 0.08 * Math.sin(Math.PI * row)
     for (let x = 0; x < width / 2; x++) {
       const u = (2 * x * cols) / width + bend
+      const v = row + 0.24 * Math.cos((Math.PI * u) / 3) + 0.08 * Math.sin(Math.PI * u + 3.14159 * row)
       let d1 = 10,
         d2 = 10,
         tint = 0
@@ -76,8 +120,9 @@ export function tissueMap() {
         }
       }
       const k = 4 * (y * width + x)
-      data[k + 2] = 255 * clamp((1 - 0.69 * d1) * (0.51 + 0.49 * smooth(0, 0.25, d2 - d1)))
-      data[k + 3] = 255 * (0.7 * tint + 0.3 * rng())
+      const dome = (1 - (0.64 + 0.36 * tint) * d1) * (0.58 + 0.42 * smooth(0, 0.34, d2 - d1))
+      data[k + 2] = 255 * clamp(dome * (0.86 + 0.23 * tint))
+      data[k + 3] = 255 * (0.84 * tint + 0.16 * rng())
       for (let copy = 1; copy <= 3; copy++) {
         const dest = k + (copy % 2) * width * 2 + (copy > 1 ? width * height * 2 : 0)
         data[dest + 2] = data[k + 2]
@@ -103,16 +148,18 @@ export function ribs(petals) {
   const data = new Uint8Array(w * h * petals.length)
   for (const [id, p] of petals.entries()) {
     const rng = random(p.phase * 1e7)
-    function stem(x, first, end, last, width, level) {
-      const bend = (rng() - 0.5) * (level ? 9 : 4)
+    function stem(x, first, end, last, width, level, join = false) {
+      const bend = (rng() - 0.5) * (level ? 14 : 5)
       const phase = rng() * 6.28
+      const path = level === 2 ? new Float32Array(last) : null
       let branch = first + 14 + Math.floor(34 * rng())
       for (let y = first; y < last; y++) {
-        const t = (y - first) / (last - first)
-        const offset = Math.sin(t * Math.PI) * (bend + 0.95 * Math.sin(y * 0.072 + phase))
-        const u = mix(x, end, t * (1.35 - t * 0.35)) + offset
-        const r = width * (1 - 0.45 * t)
-        const power = 244 * Math.min(width, 1) * (1 - smooth(0.58, 1, t))
+        const t = (y - first) / (last - first - 1)
+        const offset = Math.sin(t * Math.PI) * (bend + 1.44 * Math.sin(y * 0.072 + phase))
+        const u = mix(x, end, join ? smooth(0, 1, t) : t * (1.35 - t * 0.35)) + offset
+        if (path) path[y] = u
+        const r = width * (join ? 1 - 0.19 * Math.sin(Math.PI * t) : 1 - 0.45 * t)
+        const power = 244 * Math.min(width, 1) * (join ? 1 : 1 - smooth(0.58, 1, t))
         const row = (id * h + y) * w
         for (let i = Math.max(0, Math.floor(u - 2 * r)); i <= Math.min(w - 1, u + 2 * r); i++) {
           const s = (i - u) / r
@@ -120,29 +167,34 @@ export function ribs(petals) {
         }
         if (level && y === branch && y < last - 12) {
           const side = rng() < 0.5 ? -1 : 1
-          stem(
-            u,
-            y,
-            u + side * (5 + 17 * rng()),
-            Math.min(last, y + 38 + Math.floor(92 * rng())),
-            r * 0.59,
-            level - 1
-          )
+          const to = Math.min(last, y + 38 + Math.floor(92 * rng()))
+          stem(u, y, u + side * (6 + 17 * rng()), to, r * 0.59, level - 1)
           branch += 32 + Math.floor(rng() * 51)
         }
       }
+      return path
     }
     const n = p.j ? 3 + Math.floor(rng() * 3) : 2
+    let prev
     for (let j = -n; j <= n; j++) {
       const u = (j + 0.46 * (rng() - 0.5)) / (n + 0.45)
-      stem(
+      const trunk = stem(
         w * (0.5 + 0.37 * u),
         0,
         w * (0.5 + 0.54 * u),
         Math.floor(h * (1 - Math.abs(u) * rng() * 0.34)),
-        j ? 0.78 + 0.72 * rng() : 2.02,
+        j ? 0.7 + 0.64 * rng() : 1.64,
         2
       )
+      if (prev) {
+        const last = Math.floor(0.8 * Math.min(trunk.length, prev.length))
+        for (let y = Math.floor(54 + 67 * rng()); y < last - 38; y += Math.floor(57 + rng() * 65)) {
+          const end = Math.min(y + Math.floor(32 + 53 * rng()), last)
+          const [a, b] = rng() < 0.5 ? [prev, trunk] : [trunk, prev]
+          stem(a[y], y, b[end], end + 1, 0.6 + 0.4 * rng(), 0, true)
+        }
+      }
+      prev = trunk
     }
   }
   const tex = new T.DataArrayTexture(data, w, h, petals.length)
@@ -270,7 +322,7 @@ const lightThrough = T.ShaderChunk.lights_fragment_begin.replaceAll('getShadow('
    RE_Direct( directLight,`
 )
 
-export function petalMaterial(silk, dew, petals, exchange) {
+export function petalMaterial(silk, dew, petals, exchange, trail) {
   const vascular = ribs(petals)
   const moisture = cuticle(petals)
   const material = new T.MeshStandardMaterial({
@@ -290,6 +342,8 @@ export function petalMaterial(silk, dew, petals, exchange) {
     shader.uniforms.ribs = { value: vascular }
     shader.uniforms.cuticle = { value: moisture }
     shader.uniforms.neighbours = { value: exchange }
+    shader.uniforms.filmStrip = { value: trail.map }
+    shader.uniforms.wetBlade = trail.active
     shader.vertexShader =
       'uniform sampler2D neighbours; attribute vec4 tissue, epidermis; varying vec4 vTissue, vSkin, vExchange; varying vec3 vPath;\n' +
       shader.vertexShader.replace(
@@ -317,7 +371,7 @@ export function petalMaterial(silk, dew, petals, exchange) {
       `
       )
     shader.fragmentShader =
-      'uniform highp sampler2DArray ribs,cuticle; uniform sampler2D anatomy; uniform vec3 foliage, throat, moon, rimGlow, lantern; varying vec4 vTissue, vSkin, vExchange; varying vec3 vPath;\n' +
+      'uniform highp sampler2DArray ribs,cuticle; uniform sampler2D anatomy,filmStrip; uniform float wetBlade; uniform vec3 foliage, throat, moon, rimGlow, lantern; varying vec4 vTissue, vSkin, vExchange; varying vec3 vPath;\n' +
       shader.fragmentShader
         .replace(
           '#include <map_fragment>',
@@ -329,7 +383,7 @@ export function petalMaterial(silk, dew, petals, exchange) {
             vMapUv.y*.86+.066*(1.+sin(phase*2.)));
           skinUV.x+=.023*sin(7.*vMapUv.y+phase+vMapUv.x*4.);
           vec3 fibre = texture2D(map,skinUV).rgb;
-          diffuseColor.rgb*=mix(vec3(.834,.819,.803),fibre,.145);
+          diffuseColor.rgb*=mix(vec3(.83,.815,.8),fibre,.075);
         `
         )
         .replace(
@@ -342,32 +396,44 @@ export function petalMaterial(silk, dew, petals, exchange) {
         float base = 1.-smoothstep(.0,.47,v);
         float heart = 1.-smoothstep(.05,.68,v);
         float rib = texture(ribs,vec3(vSkin.w,v,vSkin.x)).r;
-        vec2 veinUv=vec2(skinUV.x*(1.15+.23*sin(phase)),v*.87+.12*cos(phase));
-        veinUv.x += .009*sin(v*10.+phase)+.009*sin(v*23.+9.*vMapUv.x+phase);
+        vec2 veinUv=vec2(skinUV.x*(1.07+.16*sin(phase)),v*.84+.08+.06*cos(phase));
+        veinUv.x += .015*sin(v*10.+phase)+.012*sin(v*23.+9.*vMapUv.x+phase);
         vec2 vein = texture2D(anatomy,veinUv).rg;
-        vec2 cellUv = vec2(veinUv.x*(1.84+.37*cos(phase)), v*(3.9+.64*sin(phase))) + vec2(.21,.43)*phase;
-        cellUv.y += .039*sin(veinUv.x*26.+v*31.+phase)+.018*cos(veinUv.x*48.-v*21.);
+        vec2 cellUv = vec2(veinUv.x*(4.45+.62*cos(phase)), v*(6.2+.87*sin(phase))) + vec2(.21,.43)*phase;
+        cellUv += .016*sin(vec2(47.,38.)*veinUv.yx+19.*veinUv+phase)+.006*cos(vec2(97.,78.)*veinUv.xy-41.*veinUv.yx);
+        cellUv += .0015*sin(225.*cellUv.yx+126.*cellUv.xy);
         vec2 cell = texture2D(anatomy,cellUv).ba;
-        vec2 surfaceUv=vec2(vSkin.w,v)+vec2(.008,.004)*(cell-.5);
+        // Resolve cell walls only while they cover several pixels. Their
+        // position is fixed to the skin, including the part under a drop.
+        float detail = 1.-smoothstep(.18,.76,length(fwidth(cellUv)*vec2(48.,60.)));
+        vec2 surfaceUv=vec2(vSkin.w,v)+vec2(.013,.006)*(cell-.5);
         float pocket = texture(cuticle,vec3(surfaceUv,vSkin.x)).r*2.-1.;
-        float water = smoothstep(.13,.94,pocket+.13*(cell.y-.5));
+        float water = smoothstep(.09,.92,pocket+.23*(cell.y-.5));
+        float film=0.;
+        if(abs(vSkin.x-wetBlade)<.25 && gl_FrontFacing){
+          float lastWet=textureLod(filmStrip,vec2((v*${TRACK - 1}.+.5)/${TRACK}.,.5),0.).r;
+          float across=(vSkin.w-.5)*(.23+.77*sin(PI*v));
+          float bank=abs(across+.003*sin(97.*v)+.004*sin(41.*v+phase));
+          float edge=.042*sqrt(lastWet)+.011*vein.g+.016*(cell.y-.5)+.004*sin(235.*v);
+          film=lastWet*(1.-smoothstep(edge*.42,max(edge+.008,.009),bank));
+        }
         float bruise = smoothstep(.14,.9,-pocket);
         float border = min(vSkin.w,1.-vSkin.w)*sqrt(max(.01,sin(3.14159*v)));
         float membrane = (1.-smoothstep(.002,.024+.012*cell.y,border))*smoothstep(.1,.52,v);
-        float wet = clamp(vSkin.y*.83+.14*vein.g+.09*rib+.16*(cell.y-.5)+.48*water-.43*bruise-.06*tension*lip,0.,1.);
+        float wet = clamp(vSkin.y*.83+.11*vein.g+.07*rib+.21*(cell.y-.5)+.48*water-.43*bruise-.06*tension*lip+.52*film,0.,1.);
         float dry = smoothstep(.54,.97,lip)*(1.-smoothstep(.04,.46,wet));
-        float relief = bumpScale*fibre.r+.185*rib+.096*vein.g+.042*vein.r
-          + (.036+.024*dry)*cell.x + (1.-tension)*.04*vein.g+.045*pocket;
+        float relief = bumpScale*.56*fibre.r+.073*rib+.051*vein.g+.018*vein.r
+          + (.009+.014*dry)*(1.-.53*film)*cell.x + (1.-tension)*.022*vein.g+.012*pocket+.009*film;
         vec3 bedNormal=normal;
         normal = perturbNormalArb(-vViewPosition,normal,vec2(dFdx(relief),dFdy(relief)),faceDirection);
-        float wall = vSkin.z * (.91 + .87*base - .35*lip + .46*rib + .24*vein.r + .09*cell.x)
-          * (1.-.55*membrane)*(1.-.32*water) / (1.+.38*tension);
+        float wall = vSkin.z * (.9 + .87*base - .35*lip + .38*rib + .32*vein.r + .12*cell.x)
+          * (1.-.55*membrane)*(1.-.39*water)*(1.-.27*film) / (1.+.38*tension);
         vec3 filterColor = exp(-wall * vec3(.68,.78,1.01));
         float blemish = smoothstep(.85,.98,cell.y) * smoothstep(.28,1.,vTissue.x);
-        diffuseColor.rgb *= 1. + .084*(cell.y-.5)+.067*(cell.x-.56)-.092*water;
-        diffuseColor.rgb *= 1.+.134*vein.g-vec3(.169,.18,.2)*vein.r
-          -vec3(.109,.083,.15)*rib-vec3(.052,.139,.24)*(blemish+.68*dry)-vec3(.128,.27,.37)*bruise;
-        roughnessFactor=clamp(.73-.29*wet+.14*(cell.y-.5)-.051*rib-.17*water+.075*dry,.24,.84);
+        diffuseColor.rgb *= 1. + (.078+.094*detail)*(cell.y-.5)+(.057+.135*detail)*(cell.x-.65)-.124*water;
+        diffuseColor.rgb *= 1.+.175*vein.g-vec3(.235,.233,.28)*vein.r
+          -vec3(.13,.106,.16)*rib-vec3(.052,.139,.24)*(blemish+.68*dry)-vec3(.128,.27,.37)*bruise;
+        roughnessFactor=clamp(.74-.29*wet+.19*(cell.y-.5)-.051*rib-.17*water+.075*dry-.31*film,.17,.84);
         vec3 through = vec3(0.);
         vec3 scatter = vec3(0.);
       `
@@ -405,7 +471,13 @@ export function petalMaterial(silk, dew, petals, exchange) {
         float y = dot(outgoingLight,vec3(.2126,.7152,.0722));
         float excess = max(0.,y-.43);
         outgoingLight *= (1. + .36*excess)/(1. + .87*excess);
-        float thin = .125*filterColor.g*(.28+.64*lip+.27*length(through))+.118*membrane+.098*water;
+        float channel = vein.r+.28*rib-.42*vein.g;
+        outgoingLight *= 1. - detail*channel*vec3(.165,.133,.19);
+        // The clear wet film deepens the transmitted colour inside the
+        // track. Its broken margins catch the sky when viewed edge-on.
+        outgoingLight *= 1.-vec3(.245,.201,.154)*film;
+        outgoingLight += sky*(.027+.062*edge)*film*(1.-film)*wet;
+        float thin = .125*filterColor.g*(.28+.64*lip+.27*length(through))+.118*membrane+.117*water+.072*film;
         diffuseColor.a = 1. - clamp(thin,.009,.32)*(1.-clamp(press,0.,1.));
         #include <opaque_fragment>
       `

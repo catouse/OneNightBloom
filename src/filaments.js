@@ -17,6 +17,7 @@ import {
 } from './anatomy.js'
 import { tube, combine, instance, instances } from './geometry.js'
 import { chambers, loosePowder, pollenBed, sac } from './anthers.js'
+import { powderLayer } from './powder.js'
 
 const { cos, sin } = Math
 const color = (v) => new T.Color(v)
@@ -99,8 +100,6 @@ function footholds(strands, index, rotation, up) {
 export function filamentBed(core, rng, second, pollen, ivory) {
   const contacts = Array.from({ length: GRAINS }, () => new T.Vector4())
   const countNear = { value: 0 }
-  const imprints = Array.from({ length: GRAINS }, () => new T.Vector4())
-  const lifted = { value: 0 }
   const yellow = new T.MeshStandardMaterial({
     color: 0xfff4b4,
     map: pollen,
@@ -114,8 +113,10 @@ export function filamentBed(core, rng, second, pollen, ivory) {
   yellow.onBeforeCompile = (shader) => {
     shader.uniforms.grainSites = { value: contacts }
     shader.uniforms.siteCount = countNear
-    shader.uniforms.imprints = { value: imprints }
-    shader.uniforms.lifted = lifted
+    shader.uniforms.imprints = { value: powder?.marks ?? contacts }
+    shader.uniforms.brushing = { value: powder?.spans ?? new Float32Array(GRAINS * 3) }
+    shader.uniforms.lifted = powder?.lifted ?? { value: 0 }
+    shader.uniforms.ridgeAxis = { value: lip.axis }
     shader.vertexShader =
       'varying vec4 vAnther; varying float vCleft;\n' +
       shader.vertexShader.replace(
@@ -125,7 +126,7 @@ export function filamentBed(core, rng, second, pollen, ivory) {
       vCleft=1.-smoothstep(.0,.34,abs(position.x)/max(.001,length(position.xz)));`
       )
     shader.fragmentShader =
-      `uniform vec4 grainSites[${GRAINS}], imprints[${GRAINS}]; uniform int siteCount, lifted; varying vec4 vAnther; varying float vCleft;\n` +
+      `uniform vec4 grainSites[${GRAINS}], imprints[${GRAINS}]; uniform vec3 brushing[${GRAINS}],ridgeAxis; uniform int siteCount, lifted; varying vec4 vAnther; varying float vCleft;\n` +
       shader.fragmentShader
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -133,6 +134,7 @@ export function filamentBed(core, rng, second, pollen, ivory) {
         /* glsl */ `
       vec3 unbroken = normal;
       #include <normal_fragment_maps>
+      float bare=0.;
       if (vAnther.w<.5 && lifted>0){
         // A departing grain exposes smoother amber tissue. The streak
         // follows the brush and ends in a ragged crescent of loose dust.
@@ -141,16 +143,17 @@ export function filamentBed(core, rng, second, pollen, ivory) {
         for(int i=0;i<lifted;i++){
           vec4 hollow=imprints[i];
           vec3 d=(vAnther.xyz-hollow.xyz)/hollow.w;
-          d.x-=clamp(d.x,-.22,.76);
-          float edge=dot(d,d)+.46*(fleck-.5);
-          worn=max(worn,1.-smoothstep(.92,1.84,edge));
-          rim=max(rim,1.-smoothstep(.0,.81,abs(edge-1.76)));
+          vec3 span=brushing[i];
+          d-=ridgeAxis*clamp(dot(d,ridgeAxis),-span.x,span.y);
+          float edge=dot(d,d)+.42*(fleck-.5);
+          worn=max(worn,span.z*(1.-smoothstep(.19,1.14,edge)));
+          rim=max(rim,span.z*(1.-smoothstep(.0,.72,abs(edge-1.21))));
         }
-        float bare=worn*(1.-.43*fleck);
-        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.36,.106,.022),bare);
-        normal=normalize(mix(normal,unbroken,.87*bare));
+        bare=worn*(1.-.43*fleck);
+        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.36,.123,.032),bare);
+        normal=normalize(mix(normal,unbroken,.72*bare));
         totalEmissiveRadiance*=1.-.94*bare;
-        roughnessFactor-=bare*.23;
+        roughnessFactor-=bare*.119;
         diffuseColor.rgb+=vec3(.38,.21,.044)*rim*fleck;
       }
     `
@@ -158,6 +161,9 @@ export function filamentBed(core, rng, second, pollen, ivory) {
       .replace(
         '#include <opaque_fragment>',
         /* glsl */ `
+      // The pigment correction is for dry powder. Keep the wet glint
+      // neutral and preserve the amber colour of the tissue beneath it.
+      outgoingLight-=reflectedLight.directSpecular*bare*vec3(.42,.66,.71);
       outgoingLight *= vec3(1.37,2.03,2.2);
       outgoingLight *= 1.-vCleft*vec3(.62,.75,.88);
       // Local loss of diffuse sky below each grain, including the side
@@ -275,12 +281,13 @@ export function filamentBed(core, rng, second, pollen, ivory) {
         .applyQuaternion(q)
         .add(tip)
       const size = 0.009 + 0.012 * rng()
-      // The donor anther carries only the simulated patch.
+      // The donor has its own much finer, contact-dependent layer.
       if (i || second) instance(dust, (second ? i : i - 1) * dustCount + j, p, size)
     }
   }
   const holds = footholds(strands, Number(second), rotation, up)
   const powderMarks = !second && loosePowder(core, anthers)
+  const powder = second ? null : powderLayer(core, anthers)
   const open = chambers(core, anthers, strands, second)
   const stem = combine(core, filaments, threads(ivory))
   stem.name = 'Filaments'
@@ -293,7 +300,7 @@ export function filamentBed(core, rng, second, pollen, ivory) {
     offset = V(),
     tangent = V(),
     n = V()
-  const powder = dust.instanceMatrix.array.slice()
+  const restDust = dust.instanceMatrix.array.slice()
   const pollenStart = second ? 0 : 1
   const weights = Array.from({ length: segments + 1 }, (_, j) => {
     const u = j / segments
@@ -311,15 +318,13 @@ export function filamentBed(core, rng, second, pollen, ivory) {
   // carry the anther and its grains by the exact displacement of the tip.
   function unfurl(f) {
     countNear.value = 0
-    lifted.value = 0
-    if (powderMarks) powderMarks(f.pollen)
+    if (powder) {
+      powderMarks(f.pollen)
+      powder.update(f)
+    }
     if (!second && f.core > 0.94) {
       const inverse = f.visitor && f.q.clone().invert()
       for (const g of f.pollen) {
-        if (g.imprint) {
-          const site = g.imprint
-          imprints[lifted.value++].set(site.x, site.y, site.z, g.radius)
-        }
         let local = g.local
         if (g.place === 'coat' && f.visitor) {
           local = onMoth(f.visitor, g.local)
@@ -349,7 +354,7 @@ export function filamentBed(core, rng, second, pollen, ivory) {
         const start = (i - pollenStart) * dustCount
         for (let j = start; j < start + dustCount; j++) {
           const k = j * 16 + 12
-          offset.fromArray(powder, k).add(shift).toArray(dust.instanceMatrix.array, k)
+          offset.fromArray(restDust, k).add(shift).toArray(dust.instanceMatrix.array, k)
         }
       }
       for (let j = 0; j <= segments; j++) {
@@ -378,5 +383,5 @@ export function filamentBed(core, rng, second, pollen, ivory) {
     }
     open(f.age, moved)
   }
-  return { tips, holds, dust, unfurl }
+  return { tips, holds, dust, unfurl, powder: powder?.bed }
 }

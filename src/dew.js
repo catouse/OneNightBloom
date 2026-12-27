@@ -2,6 +2,10 @@ import { V, FPS, clamp, mix, smooth } from './anatomy.js'
 import { sections, trace, fold, vertex, ROWS, COLS, waterPetal } from './petals.js'
 import { bladePose, leafContact, receiver, leafPhase } from './blade.js'
 
+// The two drops travel on the same vein. Record passage in petal coordinates,
+// not a list of positions in the garden (the whole petal is still growing).
+export const TRACK = 512
+
 export function dewPair(canopy) {
   const petals = canopy.petals
   const petal = waterPetal(petals)
@@ -30,7 +34,8 @@ export function dewPair(canopy) {
     spread: 0,
     stretch: 0.83,
   }))
-  return { lines, drops, bend: 0, speed: 0, bridge: null, merged: null, released: null, impact: null }
+  const track = Array(TRACK).fill(-1)
+  return { lines, drops, track, bend: 0, speed: 0, bridge: null, merged: null, released: null, impact: null }
 }
 
 function groove(f, water, petal) {
@@ -84,6 +89,12 @@ function followLeaf(d, q) {
   d.normal.copy(d.anchor.normal).applyQuaternion(q)
 }
 
+// Fill every crossed station, including the shift of the centre of mass
+// during coalescence. A stationary bead must not extend the track.
+function moisten(track, start, end, step) {
+  if (end > start) track.fill(step, Math.round(start * (TRACK - 1)), Math.round(end * (TRACK - 1)) + 1)
+}
+
 export function advanceWater(w, p) {
   const water = w.water
   const [large, small] = water.drops
@@ -91,6 +102,8 @@ export function advanceWater(w, p) {
     petal = f.canopy.petals[large.petal]
   if (large.place === 'petal') {
     const sample = groove(f, water, petal)
+    const origin = large.v
+    const satellite = small.v
     for (const d of water.drops) {
       if (d.place !== 'petal') continue
       const before = d.pos.clone()
@@ -142,6 +155,8 @@ export function advanceWater(w, p) {
       const dt = (w.step - water.merged) / FPS
       large.stretch += 0.21 * Math.exp(-3.1 * dt) * Math.sin(17 * dt)
     }
+    moisten(water.track, origin, large.v, w.step)
+    moisten(water.track, satellite, small.v, w.step)
     if (large.v >= 1) {
       large.place = 'air'
       large.spread = 0

@@ -65,6 +65,7 @@ export function pollenPatch(seed) {
       id: i + 1,
       radius,
       local,
+      origin: local.clone(),
       place: 'anther',
       tack: 0.2 + 0.8 * rng(),
       patch: rng(),
@@ -146,7 +147,18 @@ export function brush(w, p) {
   const host = receiving ? p.flowers[1] : p.moth
   const inverse = host.q.clone().invert()
   const scale = receiving ? host.scale * host.core : 1
+  const donor = p.flowers[0]
+  const stroke = !receiving && along.clone().applyQuaternion(donor.q)
   for (const g of w.pollen) {
+    // The tuft keeps sweeping after it takes a grain. Record the two
+    // furthest excursions of that socket along the anther, not the roll
+    // of the grain inside the tuft. Only sustained contact clears powder.
+    if (!receiving && g.rake && g.place === 'coat') {
+      const d = onMoth(p.moth, g.socket).sub(inFlower(donor, g.imprint))
+      const extent = d.dot(stroke) / (donor.scale * donor.core * g.radius)
+      g.rake.back = Math.max(g.rake.back, Math.min(3.2, -extent))
+      g.rake.forward = Math.max(g.rake.forward, Math.min(3.2, extent))
+    }
     if (g.place !== (receiving ? 'coat' : 'anther')) continue
     const local = pollenPoint(p, g).sub(host.pos).applyQuaternion(inverse).divideScalar(scale)
     const fiber = fibers(receiving ? g.local : local)
@@ -176,6 +188,7 @@ export function brush(w, p) {
       // host a second time or falls off in flight.
       g.imprint = g.local.clone()
       g.socket = local.clone()
+      g.rake = { back: 0, forward: 0 }
     }
     adhere(g, local, receiving, scale)
     g.local.copy(local)

@@ -2,9 +2,10 @@ import * as T from 'three'
 import { eyes } from './eyes.js'
 import { fiberHeight, fibers } from './pollen.js'
 import { FPS, clamp, pollenPoint, GRAINS, inFlower, mix, random, smooth, TAU, V } from './simulation.js'
+import { NECK, footReach } from './anatomy.js'
 import { exine } from './exine.js'
 import { pollenkitt } from './pollenkitt.js'
-import { proboscisPoint } from './proboscis.js'
+import { proboscisPoint, proboscisRadius } from './proboscis.js'
 import { coat } from './coat.js'
 import { wings } from './wings.js'
 import { antenna, root, tip } from './scent.js'
@@ -22,9 +23,10 @@ const chitin = new T.MeshStandardMaterial({
 })
 
 // Each section has a continuous shell and short, swept three-dimensional scales.
-function velvet(parent, rng, fur, fine) {
+function velvet(parent, head, rng, fur, fine) {
   const hairs = []
   const abdomen = new T.Group()
+  abdomen.name = 'Abdomen'
   parent.add(abdomen)
   const scaleMat = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.91, side: T.DoubleSide })
   const skinMat = new T.MeshStandardMaterial({
@@ -93,7 +95,7 @@ function velvet(parent, rng, fur, fine) {
     return { p: V(x, y, z), n, col }
   }
   for (let i = 0; i < 3; i++) {
-    const owner = i === 2 ? abdomen : parent
+    const owner = i === 2 ? abdomen : i === 0 ? head : parent
     const positions = [],
       normals = [],
       colors = []
@@ -206,7 +208,12 @@ function velvet(parent, rng, fur, fine) {
     const feed = p.moth.support * p.moth.reach
     const pump = feed * (0.012 + 0.021 * sin(p.t * 6.75 + 0.38 * sin(p.t * 2.75)))
     abdomen.scale.set(1 - 0.48 * pump, 1 + pump, 1 + 0.86 * pump)
-    abdomen.position.set(0.54 * (1 - abdomen.scale.x), 0.24 * pump, 0)
+    const load = p.moth.balance
+    abdomen.rotation.set(0.019 * load, -0.039 * load, 0.063 * load + 0.028 * p.moth.reach)
+    // Keep the first plate seated at the thorax during counter-rotation.
+    abdomen.position.set(-0.54 * abdomen.scale.x, 0, 0).applyQuaternion(abdomen.quaternion)
+    abdomen.position.x += 0.54
+    abdomen.position.y += 0.24 * pump
     bend(p, w)
   }
 }
@@ -216,6 +223,7 @@ function feelers(group) {
   const palps = []
   for (const s of [-1, 1]) {
     const pivot = new T.Group()
+    pivot.name = s < 0 ? 'Left antenna' : 'Right antenna'
     pivot.position.copy(root(s))
     group.add(pivot)
     const points = [
@@ -249,9 +257,9 @@ function feelers(group) {
     ellipsoid(pivot, beige, points[4], V(0.057, 0.025, 0.03))
   }
   combine(group, palps, beige)
-  return (t, support) => {
+  return (t, moth) => {
     for (const { pivot, s } of antennae) {
-      const { yaw, pitch } = antenna(t, s, support)
+      const { yaw, pitch } = antenna(t, s, moth)
       pivot.rotation.set(0, yaw, pitch, 'YXZ')
     }
   }
@@ -316,19 +324,24 @@ function legs(group, flowers, fine) {
     const holds = flowers[index].holds
     parts.forEach(({ root, knee, flying, side, update, cap }, i) => {
       const paw = flying.clone()
+      const plant = footReach(m.support, i)
       if (m.support > 0 && holds[i]) {
         const hold = inFlower(f, holds[i]).sub(m.pos).applyQuaternion(inv)
-        paw.lerp(hold, smooth(0, 0.89, m.support))
+        paw.lerp(hold, plant)
+        const arc = plant * (1 - plant) * 4
+        paw.y += 0.16 * arc
+        paw.z += side * 0.054 * arc
       }
-      const joint = knee.clone().lerp(paw, 0.225 * m.support)
-      joint.z += Math.sign(knee.z) * 0.16 * m.support
+      const joint = knee.clone().lerp(paw, 0.225 * plant)
+      joint.z += side * 0.16 * plant
       const tarsus = paw
         .clone()
         .lerp(joint, 0.24)
         .add(V(-0.075, -0.08, 0.045 * side))
       // Fold the joints in sequence as weight shifts. Keep the last
       // segment of each gripping foot planted on its own filament.
-      const load = m.support * m.reach
+      const load = plant * m.reach
+      joint.y += 0.045 * f.canopy.feet[i].load * (1 + 0.19 * m.balance)
       const step = load * smooth(0.52, 1, sin(p.t * 3.72 + i * 2.43))
       joint.y += step * 0.036
       joint.x -= step * 0.019
@@ -394,13 +407,7 @@ function tongue(group, fine) {
       )
   }
   const segments = 128
-  const sweep = dynamicTube(
-    group,
-    segments,
-    (u) => 0.014 + 0.015 * (1 - u) ** 0.7 + 0.003 * smooth(0.963, 1, u),
-    wax,
-    12
-  )
+  const sweep = dynamicTube(group, segments, proboscisRadius, wax, 12)
   sweep.mesh.name = 'Proboscis'
   const path = Array.from({ length: segments + 1 }, () => V())
   const brushes = []
@@ -429,9 +436,12 @@ export function createMoth(scene, maps, seed, flowers) {
   group.userData.subject = 'moth'
   scene.add(group)
   const fine = []
-  const breathe = velvet(group, random(seed + 49), maps.fur, fine)
-  const reflect = eyes(group, maps.field, fine)
-  const sweep = feelers(group)
+  const head = new T.Group()
+  head.name = 'Head'
+  group.add(head)
+  const breathe = velvet(group, head, random(seed + 49), maps.fur, fine)
+  const reflect = eyes(head, maps.field, fine)
+  const sweep = feelers(head)
   const flap = wings(group, maps.wings, fine)
   const grip = legs(group, flowers, fine)
   const feed = tongue(group, fine)
@@ -445,10 +455,12 @@ export function createMoth(scene, maps, seed, flowers) {
       const m = p.moth
       group.position.copy(m.pos)
       group.quaternion.copy(m.q)
+      head.quaternion.copy(m.head)
+      head.position.copy(NECK).applyQuaternion(m.head).negate().add(NECK)
       feed(m)
       breathe(p, w)
       reflect(p)
-      sweep(p.t, m.support)
+      sweep(p.t, m)
       flap(p.t, m, p.env, rate)
       grip(p, m.supportTarget ?? w.target)
     },
