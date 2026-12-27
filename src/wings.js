@@ -327,8 +327,9 @@ export function wings(group, atlas, fine = [], shade) {
     inv = new T.Quaternion(),
     point = V()
   return (t, moth, env, rate) => {
-    const phase = wingPhase(t)
-    const earlier = wingPhase(t - Math.min(0.013, 0.0057 * rate))
+    const offset = env.idle?.stroke ?? 0
+    const phase = wingPhase(t) + offset
+    const earlier = wingPhase(t - Math.min(0.013, 0.0057 * rate)) + offset
     for (const [index, { pivot, wing, sign, fore, sweep, rest }] of frames.entries()) {
       const now = stroke(phase, sign, fore, moth, env.wind, pivot.rotation)
       const past = stroke(earlier, sign, fore, moth, env.wind, pastRotation)

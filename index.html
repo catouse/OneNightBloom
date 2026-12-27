@@ -69,7 +69,7 @@
       <output id="notice" role="status" hidden></output>
       <footer>
         <div class="transport">
-          <button id="play" class="glass" title="暂停" aria-label="暂停"><svg><use href="#pauseIcon"/></svg></button>
+          <button id="play" class="glass" title="播放" aria-label="播放"><svg><use href="#playIcon"/></svg></button>
           <div class="clock"><svg><use href="#sunIcon"/></svg><time>18:00</time></div>
           <div class="control">
             <button id="speed" class="glass" aria-label="时间倍率" aria-expanded="false" aria-controls="speeds"><span>1×</span><svg><use href="#downIcon"/></svg></button>
@@ -78,7 +78,7 @@
         </div>
         <div id="timeline">
           <div class="rule"><div class="elapsed"></div><div class="ticks"></div><div class="thumb"></div></div>
-          <input type="range" aria-label="庭院时间" id="scrub" min="0" max="120" step=".05" value="0"/>
+          <input type="range" aria-label="庭院时间" aria-valuetext="18:00" id="scrub" min="0" max="120" step=".05" value="0"/>
           <div id="stages"></div>
         </div>
         <button id="follow"><svg><use href="#pollenIcon"/></svg><span>跟随花粉</span></button>

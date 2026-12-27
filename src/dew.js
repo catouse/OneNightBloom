@@ -89,6 +89,24 @@ function followLeaf(d, q) {
   d.normal.copy(d.anchor.normal).applyQuaternion(q)
 }
 
+// Reproject attached beads without advancing flow, wetting the vein or
+// writing the render pose back into a simulation checkpoint.
+export function restingWater(water, f, t, env) {
+  const [large] = water.drops
+  if (large.place !== 'petal' && large.place !== 'leaf') return water
+  const drops = water.drops.map((d) => ({
+    ...d,
+    pos: d.pos.clone(),
+    normal: d.normal.clone(),
+    crossSlope: d.crossSlope.clone(),
+  }))
+  if (large.place === 'petal') {
+    const at = groove(f, water, f.canopy.petals[large.petal])
+    for (const d of drops) if (d.place === 'petal') at(d)
+  } else followLeaf(drops[0], bladePose(t, env, leafPhase, water.bend))
+  return { ...water, drops }
+}
+
 // Fill every crossed station, including the shift of the centre of mass
 // during coalescence. A stationary bead must not extend the track.
 function moisten(track, start, end, step) {

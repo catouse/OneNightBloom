@@ -96,7 +96,8 @@ export function lighting(scene, field, canopy) {
     field.brightness.value = env.brightness
     field.sunset.value = env.sunset
     field.lamp.value = env.lamp
-    const drift = 0.74 * Math.sin(0.26 * t) + 0.37 * Math.sin(0.54 * t) + 2.04 * env.wind
+    const drift =
+      0.74 * Math.sin(0.26 * t) + 0.37 * Math.sin(0.54 * t) + 2.04 * env.wind + 0.62 * (env.idle?.sway ?? 0)
     key.target.position.set(-1.8 + drift, 0.43 * Math.cos(0.57 * t), -3.5 + 0.63 * drift + 0.82 * env.gust)
     key.position.copy(key.target.position).addScaledVector(field.moonDir.value, 104)
     key.color.copy(cool).lerp(warm, env.sunset)

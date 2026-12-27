@@ -26,8 +26,13 @@ export function bladeSurface(base, point, breadth, twist, sag, phase) {
 }
 
 export function bladePose(t, env, phase, bend = 0) {
-  const roll = 0.006 * sin(0.55 * t + phase) + env.wind * (0.054 + 0.034 * sin(phase + t * 2.2))
-  const pitch = 0.005 * cos(0.42 * t + phase) + env.gust * 0.042 * sin(phase + t * 3.9)
+  let roll = 0.006 * sin(0.55 * t + phase) + env.wind * (0.054 + 0.034 * sin(phase + t * 2.2))
+  let pitch = 0.005 * cos(0.42 * t + phase) + env.gust * 0.042 * sin(phase + t * 3.9)
+  if (env.idle) {
+    const { sway, ripple } = env.idle
+    roll += 0.016 * (sway * cos(phase) + ripple * sin(phase))
+    pitch += 0.009 * (ripple * cos(phase) - sway * sin(phase))
+  }
   return new Quaternion().setFromEuler(new Euler(pitch, 0, roll + bend))
 }
 

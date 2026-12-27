@@ -8,6 +8,7 @@ import { createFlower } from './flower.js'
 import { Night, sample, DEFAULT_SEED, FPS, END, GRAINS, clamp } from './simulation.js'
 import { Viewer } from './camera.js'
 import { setupUI } from './interface.js'
+import { IdleMotion, atRest } from './idle.js'
 
 const canvas = document.querySelector('#world')
 const loading = document.querySelector('#loading')
@@ -68,13 +69,22 @@ function run(maps) {
   const initial = { home: 0, pollen: 69, scent: 59, drop: 34, second: 85, secondCore: 103 }
   let t = params.has('t') ? clamp(Number(params.get('t')) || 0, 0, END) : (initial[mode] ?? 50)
   const grain = clamp(Math.trunc(Number(params.get('grain')) || 1), 1, GRAINS) - 1
-  const state = { grain, playing: !params.has('pause') && t < END, scrubbing: false, rate: 1, mode }
+  const direct = modes.includes(params.get('view')) || params.has('t')
+  const playing = direct && !params.has('pause') && t < END
+  const state = { grain, playing, scrubbing: false, rate: 1, mode }
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+  let idle = new IdleMotion()
   let last = 0,
+    nextIdle = 0,
     pending = false,
     resized = true
   const viewer = new Viewer(canvas, scene, garden, invalidate, select, flowers)
 
   function invalidate() {
+    nextIdle = 0
+    queue()
+  }
+  function queue() {
     if (!pending && !document.hidden) {
       pending = true
       requestAnimationFrame(frame)
@@ -82,6 +92,7 @@ function run(maps) {
   }
   function seek(time, manual = false) {
     t = clamp(time, 0, END)
+    idle = new IdleMotion()
     const hiddenSubject =
       (state.mode === 'pollen' && t < 49) ||
       (state.mode === 'drop' && t < 25) ||
@@ -172,6 +183,7 @@ function run(maps) {
   function frame(now) {
     pending = false
     if (document.hidden) return
+    if (now + 0.5 < nextIdle) return queue()
     const elapsed = last ? now - last : 0
     const dt = Math.min(elapsed * 0.001, 0.15)
     last = now
@@ -180,15 +192,18 @@ function run(maps) {
       optics.resize(canvas.clientWidth, canvas.clientHeight)
       resized = false
     }
-    if (state.playing && !state.scrubbing) t = Math.min(END, t + dt * state.rate)
+    const running = state.playing && !state.scrubbing
+    const waiting = atRest(t, state) && !reducedMotion.matches
+    const motion = idle.update(running || waiting ? dt : 0, waiting)
+    if (running) t = Math.min(END, t + dt * state.rate)
     if (t >= END) state.playing = false
     const w = night.seek(Math.floor(t * FPS))
-    const p = sample(w, t)
+    const p = sample(w, t, motion)
     const rate = state.playing && !state.scrubbing && dt ? state.rate : 0
     const trails = exposure(p, w, rate)
     flowers.forEach((f, i) => f.update(p.flowers[i], p.env))
     garden.update(p, canvas.height, state.mode === 'scent')
-    moth.update(p, w, rate)
+    moth.update(p, w, waiting ? 1 : rate)
     const shot = viewer.update(p, w, dt)
     moth.detail(viewer.camera)
     pollen(p, w, state.grain, viewer.camera)
@@ -197,11 +212,26 @@ function run(maps) {
     if (!loading.hidden) optics.prepare(scene, viewer.camera, exposure.layer)
     optics.draw(scene, viewer.camera, shot.focus, shot.spread, p.t, shot.moving ? null : trails)
     ui.update(p, w, state, shot)
-    if (!loading.hidden) loading.hidden = true
-    measure?.(elapsed, shot.moving ? 'transition' : w.step - w.gustStep < 5.5 * FPS ? 'wind' : state.mode, w.step)
-    if ((state.playing && !state.scrubbing) || shot.moving) invalidate()
-    else last = 0
+    if (!loading.hidden) {
+      loading.hidden = true
+      // Texture uploads and shader compilation precede the first visible frame.
+      last = 0
+    }
+    if (measure) {
+      let tag = state.mode
+      if (shot.moving) tag = 'transition'
+      else if (waiting) tag = t === 0 ? 'opening' : 'ending'
+      else if (w.step - w.gustStep < 5.5 * FPS) tag = 'wind'
+      measure(elapsed, tag, w.step)
+    }
+    if (running || shot.moving) invalidate()
+    else if (waiting) {
+      // Pace background motion at 30 Hz. Interaction always bypasses the cap.
+      nextIdle = Math.max(now, (nextIdle || now) + 1000 / 30)
+      queue()
+    } else last = 0
   }
+  reducedMotion.addEventListener('change', invalidate)
   window.addEventListener('resize', () => {
     resized = true
     invalidate()

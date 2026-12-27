@@ -98,7 +98,8 @@ export function leafBeetle(blade) {
       ankle.y -= 0.046
       leg.update([leg.root, leg.knee, ankle, paw])
     }
-    feelers.forEach((o, i) => (o.rotation.z = 0.23 * sin(p.t * 2.18 + i)))
+    const scan = p.t * 2.18 + (p.env.idle?.ripple ?? 0)
+    feelers.forEach((o, i) => (o.rotation.z = 0.23 * sin(scan + i)))
   }
   return { bug, update }
 }
@@ -203,10 +204,11 @@ export function lanternBeetle(scene, index) {
   return (p) => {
     const b = p.fireflies[index]
     bug.position.copy(b.pos)
-    bug.rotation.set(0.35, b.yaw, 0.32 * sin(p.t + index), 'YXZ')
+    bug.rotation.set(0.35, b.yaw, 0.32 * sin(p.t + index + (p.env.idle?.sway ?? 0)), 'YXZ')
     tail.emissiveIntensity = 4 * b.glow
     halo.material.opacity = b.glow
-    wings[0].rotation.z = PI - 0.89 * cos(p.t * 23)
-    wings[1].rotation.z = 0.89 * cos(p.t * 23)
+    const flap = 0.89 * cos(p.t * 23 + (p.env.idle?.flicker ?? 0))
+    wings[0].rotation.z = PI - flap
+    wings[1].rotation.z = flap
   }
 }

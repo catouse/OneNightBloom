@@ -20,7 +20,7 @@ import {
   plantAt,
 } from './anatomy.js'
 import { breeze, disperse, smell } from './scent.js'
-import { dewPair, advanceWater } from './dew.js'
+import { dewPair, advanceWater, restingWater } from './dew.js'
 import { canopy, bendPetals, neckLift, neckLean } from './petals.js'
 import { brush, carry, pollenPatch } from './pollen.js'
 import { probe, extension } from './proboscis.js'
@@ -71,10 +71,14 @@ export function environment(w, t) {
   return { gust, wind, sunset, brightness, lamp: w.lamp, air: breeze(t, w.phaseOffset, wind) }
 }
 
-function plant(spec, t, env, nectar, canopy) {
+function plant(spec, t, env, nectar, canopy, idle) {
   const age = t - spec.lag
-  const sway = 0.018 * Math.sin(t * 0.82 - spec.lag) + env.wind * 0.15
-  const flutter = 0.006 * Math.sin(1.58 * t + spec.lag) + env.gust * 0.04 * Math.sin(4.8 * t)
+  let sway = 0.018 * Math.sin(t * 0.82 - spec.lag) + env.wind * 0.15
+  let flutter = 0.006 * Math.sin(1.58 * t + spec.lag) + env.gust * 0.04 * Math.sin(4.8 * t)
+  if (idle) {
+    sway += 0.021 * (spec.lag ? idle.ripple : idle.sway)
+    flutter += 0.006 * (spec.lag ? idle.sway : idle.ripple)
+  }
   // As tissue extends, its longer lever bends the neck towards the ground.
   const lift = neckLift(canopy, age) * spec.scale
   const yaw = spec.yaw + sway * 0.7 + neckLean(canopy, age) * spec.scale
@@ -96,7 +100,7 @@ function plant(spec, t, env, nectar, canopy) {
 }
 
 function patrol(w, t, env) {
-  const a = w.phaseOffset + t * 0.52
+  const a = w.phaseOffset + t * 0.52 + 0.42 * (env.idle?.ripple ?? 0)
   const k = smooth(13, 41, t)
   const pos = V(
     7.62 + 1.38 * Math.sin(a * 0.63) + env.wind * 2.8,
@@ -111,6 +115,14 @@ function patrol(w, t, env) {
     ),
     1 - k
   )
+  if (env.idle) {
+    const { seconds, weight, sway, hover, ripple } = env.idle
+    // At dusk the far arc passes behind the bud, visible even in portrait.
+    const arc = 0.73 * seconds + 0.28 * Math.sin(1.13 * seconds)
+    const pass = (1 - k) * weight * smooth(0, 0.86, 0.5 - 0.5 * Math.cos(arc))
+    pos.lerp(V(2.05, 4.34 + 0.86 * Math.sin(arc), -6.4), pass)
+    pos.add(V(0.55 * sway, 0.38 * hover, 0.29 * ripple))
+  }
   return {
     pos,
     q: poseRotation(0.33 + 0.174 * Math.sin(a * 0.68), -0.08 + 0.135 * Math.cos(a), 0.16 * Math.sin(a)),
@@ -188,36 +200,51 @@ function motion(w, t, env, plants) {
   return { pos, q, reach, support }
 }
 
-export function sample(w, t = w.step / FPS) {
+export function sample(w, t = w.step / FPS, idle) {
   const env = environment(w, t)
-  const plants = flowers.map((f, i) => plant(f, t, env, w.nectar[i], w.blooms[i]))
+  if (idle) env.idle = idle
+  // Keep the supporting flower fixed if the night ends during a late visit.
+  const sway = w.state === 'patrol' || w.state === 'rest' ? idle : undefined
+  const plants = flowers.map((f, i) => plant(f, t, env, w.nectar[i], w.blooms[i], sway))
   const moth = motion(w, t, env, plants)
   // A disturbed take-off can change the next destination while feet still touch the old bloom.
   moth.bank = V(0, 1, 0).applyQuaternion(moth.q).z
   moth.supportTarget = w.state === 'probe' || w.state === 'sip' ? w.target : w.supportTarget
-  plants[0].water = w.water
+  const water = idle ? restingWater(w.water, plants[0], t, env) : w.water
+  plants[0].water = water
   plants[0].pollen = plants[1].pollen = w.pollen
   if (moth.supportTarget != null && moth.support > 0.35) plants[moth.supportTarget].visitor = moth
   probe(moth, w, plants[w.target].nectar, t)
+  if (idle) moth.feel += 0.6 * idle.ripple
   const crawl = 0.095 * (1 - env.gust) * smooth(-0.41, 0.24, Math.sin(0.74 * t + w.phaseOffset))
-  const fireflies = [-1, 1].map((side) => {
-    const a = t * 0.49 + side * 1.8 + w.phaseOffset
+  function lantern(side, time) {
+    const a = time * 0.49 + side * 1.8 + w.phaseOffset
     const pulse = (0.5 + 0.5 * Math.sin(a * 3.92)) ** 4
     return {
       pos: V(
         (side < 0 ? -19.9 : 11.6) + 2.76 * Math.sin(a) + env.wind * 1.72,
-        (side < 0 ? 1.5 : -5) + 1.75 * Math.sin(1.45 * a) + 0.18 * Math.cos(t * 2.42),
+        (side < 0 ? 1.5 : -5) + 1.75 * Math.sin(1.45 * a) + 0.18 * Math.cos(time * 2.42),
         2 + 1.63 * Math.cos(a * 0.62)
       ),
       yaw: side * 1.13 + 0.57 * Math.cos(a),
       glow: (0.28 + 0.72 * pulse) * (1 - smooth(0.39, 0.86, env.brightness)),
     }
+  }
+  const fireflies = [-1, 1].map((side) => {
+    const fly = lantern(side, t)
+    if (idle) {
+      const free = lantern(side, t + idle.seconds)
+      fly.pos.lerp(free.pos, idle.weight)
+      fly.yaw += (free.yaw - fly.yaw) * idle.weight
+      fly.glow += (free.glow - fly.glow) * idle.weight
+    }
+    return fly
   })
   return {
     t,
     step: w.step,
     env,
-    water: w.water,
+    water,
     flowers: plants,
     moth,
     plumes: w.plumes,

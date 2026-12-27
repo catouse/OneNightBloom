@@ -261,7 +261,13 @@ function nightAir(scene, rng) {
   const g = new T.BufferGeometry()
   g.setAttribute('position', new T.Float32BufferAttribute(data, 3))
   g.setAttribute('phase', new T.Float32BufferAttribute(phases, 2))
-  const u = { t: { value: 0 }, gust: { value: 0 }, height: { value: 720 }, dusk: { value: 0 } }
+  const u = {
+    t: { value: 0 },
+    idle: { value: new T.Vector2() },
+    gust: { value: 0 },
+    height: { value: 720 },
+    dusk: { value: 0 },
+  }
   const points = new T.Points(
     g,
     new T.ShaderMaterial({
@@ -271,17 +277,23 @@ function nightAir(scene, rng) {
       blending: T.AdditiveBlending,
       vertexShader: /* glsl */ `
       uniform float t, gust, height, dusk;
+      uniform vec2 idle;
       attribute vec2 phase;
       varying float intensity;
+      vec4 drift(float time, float a, float b){
+        return vec4(sin(a+time*.54)+.54*cos(time*.86+a), sin(time*(.3+b*.32)+a)*1.45,
+                    cos(a+time*.42), .27+.73*pow(.5+.5*sin(a+time*1.3),2.));
+      }
       void main(){
         float a = phase.x, b = phase.y;
-        vec3 p = position;
-        p += vec3(sin(a+t*.54)+.54*cos(t*.86+a), sin(t*(.3+b*.32)+a)*1.45,cos(a+t*.42));
+        vec4 mote=drift(t,a,b);
+        if(idle.y>0.) mote=mix(mote,drift(t+idle.x,a,b),idle.y);
+        vec3 p = position + mote.xyz;
         p.x += gust*(3.+b);
         vec4 mv=modelViewMatrix*vec4(p,1.);
         gl_Position=projectionMatrix*mv;
         gl_PointSize=clamp(height*(.29+2.9*b)/(-mv.z),1.,94.);
-        intensity=mix(.4,1.6,b)*(.27+.73*pow(.5+.5*sin(a+t*1.3),2.))*(1.-.88*dusk);
+        intensity=mix(.4,1.6,b)*mote.w*(1.-.88*dusk);
       }
     `,
       fragmentShader: /* glsl */ `
@@ -297,6 +309,7 @@ function nightAir(scene, rng) {
   scene.add(points)
   return (p, h) => {
     u.t.value = p.t
+    u.idle.value.set(p.env.idle?.seconds ?? 0, p.env.idle?.weight ?? 0)
     u.gust.value = p.env.wind
     u.dusk.value = p.env.sunset
     u.height.value = h
