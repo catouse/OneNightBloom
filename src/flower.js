@@ -233,7 +233,40 @@ function corolla(parent, silk, rng, second, dew) {
       .fromArray(positions, k * 3)
       .addScaledVector(normal, radius * 0.49)
   }
-  return { grow, at, model, exchange, groove: waterPetal(petals) }
+  // Meter actual folded margins. Soft weighting favours the parts facing
+  // the observer near the bud axis, without jumping between adjacent tips.
+  const sites = []
+  for (const blade of petals) {
+    for (const v of [0.58, 0.76, 0.91, 0.978]) {
+      const row = blade.lines[Math.round(rows * v)].k
+      for (const u of [0.095, 0.5, 0.905])
+        sites.push({ index: row + Math.round(cols * u), layer: blade.j, tip: v === 0.91 && u === 0.5 })
+    }
+  }
+  function meter(direction, age) {
+    let sum = 0,
+      weight = 0,
+      aperture = 0,
+      count = 0
+    const sepals = 1 - smooth(12, 24, age)
+    for (const site of sites) {
+      if (!site.layer && !sepals) continue
+      point.fromArray(positions, site.index * 3)
+      if (site.layer === 3 && site.tip) {
+        aperture += Math.hypot(point.x, point.y)
+        count++
+      }
+      const depth = point.dot(direction)
+      point.z -= 5.6
+      const offset = point.dot(direction)
+      const lateral = point.lengthSq() - offset * offset
+      const w = Math.exp(0.86 * offset - 0.21 * lateral) * (site.layer ? 1 : sepals)
+      sum += depth * w
+      weight += w
+    }
+    return { depth: sum / weight, reveal: smooth(1.97, 4.1, aperture / count) }
+  }
+  return { grow, at, model, exchange, meter, groove: waterPetal(petals) }
 }
 
 const ivory = new T.MeshStandardMaterial({ color: 0xffdf8d, roughness: 0.55, emissive: 0x45230a })

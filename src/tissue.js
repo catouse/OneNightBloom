@@ -154,9 +154,99 @@ export function ribs(petals) {
   return tex
 }
 
+// Water pools in small, ragged islands. A single byte represents dry scars
+// below neutral and water-filled patches above it. Generate once in material
+// coordinates, independently of the pixel density of a particular shot.
+export function cuticle(petals) {
+  const width = 112,
+    height = 240
+  const data = new Uint8Array(width * height * petals.length).fill(128)
+  for (const [id, blade] of petals.entries()) {
+    const dice = random(blade.phase * 1e9 + 19)
+    function spot(u, v, rx, ry, power) {
+      const x = u * width,
+        y = v * height
+      for (let j = Math.max(0, Math.floor(y - ry)); j <= Math.min(height - 1, y + ry); j++) {
+        for (let i = Math.max(0, Math.floor(x - rx)); i <= Math.min(width - 1, x + rx); i++) {
+          const d = ((i - x) / rx) ** 2 + ((j - y) / ry) ** 2
+          if (d >= 1) continue
+          const k = (id * height + j) * width + i
+          data[k] = clamp(data[k] + power * smooth(1, 0.08, d), 0, 255)
+        }
+      }
+    }
+    for (let p = 0; p < 16; p++) {
+      const u = dice(),
+        v = 0.18 + 0.82 * dice(),
+        r = 2 + 8 * dice(),
+        water = 18 + 54 * dice()
+      spot(u, v, r * 1.6, r * 2.1, water * 0.46)
+      for (let j = 0; j < 12; j++) {
+        const du = (dice() - 0.5) * r
+        spot(
+          u + du / width,
+          v + ((dice() - 0.5) * 1.8 * r + du * 0.35) / height,
+          1 + dice() * r * 0.68,
+          1.4 + dice() * r * 0.79,
+          water
+        )
+      }
+    }
+    const side = blade.flank === 1 ? 0 : 1
+    for (const v of [blade.notch, blade.split])
+      if (v > 0) {
+        spot(side, v, 8, 9, -48)
+        spot(side, v, 4, 5, -112)
+      }
+    for (let p = 0; p < 13; p++) {
+      const inset = dice() ** 3 * 0.24
+      spot(
+        dice() < 0.5 ? inset : 1 - inset,
+        0.39 + 0.59 * dice(),
+        1 + 2 * dice(),
+        0.8 + 3 * dice(),
+        -28 - 91 * dice()
+      )
+    }
+  }
+  const texture = new T.DataArrayTexture(data, width, height, petals.length)
+  texture.format = T.RedFormat
+  texture.generateMipmaps = true
+  texture.minFilter = T.LinearMipmapLinearFilter
+  texture.magFilter = T.LinearFilter
+  texture.needsUpdate = true
+  return texture
+}
+
+// Compare every shadow sample to the tangent plane of the petal. Testing
+// a single depth across the disk prints a stipple on grazing, backlit folds.
+const petalShadow = /* glsl */ `
+#include <shadowmap_pars_fragment>
+#if defined(USE_SHADOWMAP) && defined(SHADOWMAP_TYPE_PCF)
+float sheetShadow(sampler2DShadow source, vec2 size, float strength, float bias, float radius, vec4 projected) {
+  vec3 q=projected.xyz/projected.w;
+  vec3 plane=cross(dFdx(q),dFdy(q));
+  vec2 slope=-plane.xy*sign(plane.z)/max(abs(plane.z),1.e-14);
+  if (q.x<0. || q.y<0. || q.x>1. || q.y>1. || q.z>1.) return 1.;
+  vec3 h=fract(gl_FragCoord.xyx*.1031);
+  h+=dot(h,h.yzx+33.33);
+  float rotation=PI2*fract((h.x+h.y)*h.z);
+  float sum=0.;
+  for(int i=0;i<6;i++) {
+    vec2 offset=vogelDiskSample(i,6,rotation)*radius/size;
+    float depth=q.z+bias+clamp(dot(offset,slope),-.008,.008);
+    sum+=texture(source,vec3(q.xy+offset,depth));
+  }
+  return mix(1.,sum/6.,strength);
+}
+#else
+#define sheetShadow getShadow
+#endif
+`
+
 // Read lighting after the renderer evaluates the shadow for each source.
 // Thus a stamen between a backlight and a petal leaves a silhouette on it.
-const lightThrough = T.ShaderChunk.lights_fragment_begin.replaceAll(
+const lightThrough = T.ShaderChunk.lights_fragment_begin.replaceAll('getShadow(', 'sheetShadow(').replaceAll(
   'RE_Direct( directLight,',
   `through += directLight.color * pow(max(0., .24 - .76 * dot(bedNormal,directLight.direction)), 1.45);
    scatter += directLight.color * max(0.,.53 + .47 * dot(bedNormal,directLight.direction));
@@ -165,10 +255,11 @@ const lightThrough = T.ShaderChunk.lights_fragment_begin.replaceAll(
 
 export function petalMaterial(silk, dew, petals, exchange) {
   const vascular = ribs(petals)
+  const moisture = cuticle(petals)
   const material = new T.MeshStandardMaterial({
     map: silk,
     bumpMap: silk,
-    bumpScale: 0.041,
+    bumpScale: 0.012,
     roughness: 0.45,
     side: T.DoubleSide,
     vertexColors: true,
@@ -180,6 +271,7 @@ export function petalMaterial(silk, dew, petals, exchange) {
     Object.assign(shader.uniforms, dew.field)
     shader.uniforms.anatomy = { value: tissueMap() }
     shader.uniforms.ribs = { value: vascular }
+    shader.uniforms.cuticle = { value: moisture }
     shader.uniforms.neighbours = { value: exchange }
     shader.vertexShader =
       'uniform sampler2D neighbours; attribute vec4 tissue, epidermis; varying vec4 vTissue, vSkin, vExchange;\n' +
@@ -197,7 +289,7 @@ export function petalMaterial(silk, dew, petals, exchange) {
       `
       )
     shader.fragmentShader =
-      'uniform highp sampler2DArray ribs; uniform sampler2D anatomy; uniform float brightness, lamp, sunset; varying vec4 vTissue, vSkin, vExchange;\n' +
+      'uniform highp sampler2DArray ribs,cuticle; uniform sampler2D anatomy; uniform float brightness, lamp, sunset; varying vec4 vTissue, vSkin, vExchange;\n' +
       shader.fragmentShader
         .replace(
           '#include <map_fragment>',
@@ -209,7 +301,7 @@ export function petalMaterial(silk, dew, petals, exchange) {
             vMapUv.y*.86+.066*(1.+sin(phase*2.)));
           skinUV.x+=.023*sin(7.*vMapUv.y+phase+vMapUv.x*4.);
           vec3 fibre = texture2D(map,skinUV).rgb;
-          diffuseColor.rgb*=mix(vec3(.81,.795,.772),fibre,.46);
+          diffuseColor.rgb*=mix(vec3(.834,.819,.803),fibre,.145);
         `
         )
         .replace(
@@ -225,26 +317,34 @@ export function petalMaterial(silk, dew, petals, exchange) {
         vec2 veinUv=vec2(skinUV.x*(1.15+.23*sin(phase)),v*.87+.12*cos(phase));
         veinUv.x += .009*sin(v*10.+phase)+.009*sin(v*23.+9.*vMapUv.x+phase);
         vec2 vein = texture2D(anatomy,veinUv).rg;
-        vec2 cellUv = vec2(veinUv.x*(3.12+.37*cos(phase)), v*(6.1+.64*sin(phase))) + vec2(.21,.43)*phase;
+        vec2 cellUv = vec2(veinUv.x*(1.84+.37*cos(phase)), v*(3.9+.64*sin(phase))) + vec2(.21,.43)*phase;
+        cellUv.y += .039*sin(veinUv.x*26.+v*31.+phase)+.018*cos(veinUv.x*48.-v*21.);
         vec2 cell = texture2D(anatomy,cellUv).ba;
-        float wet = clamp(vSkin.y+.19*vein.g+.12*rib+.16*(cell.y-.5)-.08*tension*lip,0.,1.);
-        float dry = smoothstep(.54,.97,lip)*(1.-smoothstep(.04,.47,wet));
-        float relief = bumpScale*fibre.r+.168*rib+.095*vein.g+.045*vein.r
-          + (.074+.03*dry)*cell.x + (1.-tension)*.056*vein.g;
+        vec2 surfaceUv=vec2(vSkin.w,v)+vec2(.008,.004)*(cell-.5);
+        float pocket = texture(cuticle,vec3(surfaceUv,vSkin.x)).r*2.-1.;
+        float water = smoothstep(.13,.94,pocket+.13*(cell.y-.5));
+        float bruise = smoothstep(.14,.9,-pocket);
+        float border = min(vSkin.w,1.-vSkin.w)*sqrt(max(.01,sin(3.14159*v)));
+        float membrane = (1.-smoothstep(.002,.024+.012*cell.y,border))*smoothstep(.1,.52,v);
+        float wet = clamp(vSkin.y*.83+.14*vein.g+.09*rib+.16*(cell.y-.5)+.48*water-.43*bruise-.06*tension*lip,0.,1.);
+        float dry = smoothstep(.54,.97,lip)*(1.-smoothstep(.04,.46,wet));
+        float relief = bumpScale*fibre.r+.185*rib+.096*vein.g+.042*vein.r
+          + (.036+.024*dry)*cell.x + (1.-tension)*.04*vein.g+.045*pocket;
         vec3 bedNormal=normal;
         normal = perturbNormalArb(-vViewPosition,normal,vec2(dFdx(relief),dFdy(relief)),faceDirection);
-        float wall = vSkin.z * (.92 + .87*base - .41*lip + .38*rib + .21*vein.r + .11*cell.x)
-          / (1.+.38*tension);
+        float wall = vSkin.z * (.91 + .87*base - .35*lip + .46*rib + .24*vein.r + .09*cell.x)
+          * (1.-.55*membrane)*(1.-.32*water) / (1.+.38*tension);
         vec3 filterColor = exp(-wall * vec3(.68,.78,1.01));
         float blemish = smoothstep(.85,.98,cell.y) * smoothstep(.28,1.,vTissue.x);
-        diffuseColor.rgb *= 1. + .123*(cell.y-.5)+.09*(cell.x-.56);
-        diffuseColor.rgb *= 1.+.105*vein.g-vec3(.153,.17,.19)*vein.r
-          -vec3(.106,.082,.14)*rib-vec3(.052,.139,.24)*(blemish+.79*dry);
-        roughnessFactor=clamp(.73-.285*wet+.12*(cell.y-.5)-.058*rib,.33,.82);
+        diffuseColor.rgb *= 1. + .084*(cell.y-.5)+.067*(cell.x-.56)-.092*water;
+        diffuseColor.rgb *= 1.+.134*vein.g-vec3(.169,.18,.2)*vein.r
+          -vec3(.109,.083,.15)*rib-vec3(.052,.139,.24)*(blemish+.68*dry)-vec3(.128,.27,.37)*bruise;
+        roughnessFactor=clamp(.73-.29*wet+.14*(cell.y-.5)-.051*rib-.17*water+.075*dry,.24,.84);
         vec3 through = vec3(0.);
         vec3 scatter = vec3(0.);
       `
         )
+        .replace('#include <shadowmap_pars_fragment>', petalShadow)
         .replace('#include <lights_fragment_begin>', lightThrough)
         .replace(
           '#include <opaque_fragment>',
@@ -258,7 +358,7 @@ export function petalMaterial(silk, dew, petals, exchange) {
         vec3 received = ambient*.81 + diffuseColor.rgb*(.038*scatter+.056*through);
         vec3 bleed = returned*received*(.88+.32*wet)*(.67+.33*filterColor);
         vec3 filtered = diffuseColor.rgb * filterColor * through * pass;
-        vec3 transmission = filtered * (.188+.113*lip+.055*edge)*(.78+.31*wet);
+        vec3 transmission = filtered * (.188+.09*lip+.055*edge+.086*membrane)*(.79+.33*wet);
         // Broad green return from the foliage below, warm interreflection
         // inside the floral tube, cooler sky at the free translucent edges.
         float down = max(0.,-(normal * mat3(viewMatrix)).y);
@@ -274,7 +374,8 @@ export function petalMaterial(silk, dew, petals, exchange) {
         float y = dot(outgoingLight,vec3(.2126,.7152,.0722));
         float excess = max(0.,y-.43);
         outgoingLight *= (1. + .43*excess)/(1. + .84*excess);
-        diffuseColor.a = 1. - clamp(.125*filterColor.g*(.28+.64*lip+.27*length(through)),.009,.155)*(1.-press);
+        float thin = .125*filterColor.g*(.28+.64*lip+.27*length(through))+.118*membrane+.098*water;
+        diffuseColor.a = 1. - clamp(thin,.009,.32)*(1.-clamp(press,0.,1.));
         #include <opaque_fragment>
       `
         )

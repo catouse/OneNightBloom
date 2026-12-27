@@ -9,6 +9,7 @@ import {
   STIGMA_OFFSET,
   eyeCenter,
   eyeAxis,
+  flowers,
   inFlower,
   mix,
   onMoth,
@@ -37,6 +38,25 @@ function view(center, distance, yaw = 0, pitch = 0, spread = distance * 0.113) {
 function depthOffset(shot, target) {
   const towardLens = V().setFromSphericalCoords(1, Math.PI / 2 - shot.pitch, shot.yaw)
   return shot.center.clone().sub(target).dot(towardLens)
+}
+
+// Anchor the time lapse to the stem's rest position, including when a
+// breeze moves the bud. Focus still follows the tissue crossing the lens.
+const centers = flowers.map((f) =>
+  V(0, -0.34, 3.82)
+    .applyEuler(new T.Euler(-f.tilt, f.yaw, 0, 'YXZ'))
+    .multiplyScalar(f.scale)
+    .add(f.base)
+)
+
+function openingFocus(shot, f, petals) {
+  if (!petals || f.age > 54) return shot
+  const eye = V().setFromSphericalCoords(1, Math.PI / 2 - shot.pitch, shot.yaw)
+  const axis = eye.applyQuaternion(f.q.clone().invert())
+  const { depth, reveal } = petals.meter(axis, f.age)
+  const front = depthOffset(shot, f.pos) - depth * f.scale
+  shot.focusOffset = mix(front, shot.focusOffset, reveal)
+  return shot
 }
 
 // Interpolate the same triangle on subsequent frames. A world-space point
@@ -119,7 +139,7 @@ function lerpView(a, b, t) {
   return shot
 }
 
-export function framing(mode, p, w, aspect, garden, dew, selected = 0) {
+export function framing(mode, p, w, aspect, garden, dew, selected = 0, blooms) {
   const portrait = 1 - smooth(0.56, 1.3, aspect)
   // The moth may have to turn back at any point along the crossing.
   const secondView = w.target === 1 ? smooth(3, 19, p.moth.pos.x - 0.62 * p.moth.pos.z) : 0
@@ -256,29 +276,30 @@ export function framing(mode, p, w, aspect, garden, dew, selected = 0) {
     const i = mode.startsWith('second') ? 1 : 0
     const f = p.flowers[i]
     const core = mode === 'core' || mode === 'secondCore'
-    const center = inFlower(f, V(0, -0.44, core ? 4.93 : 4.1))
-    const size = mix(19.5, 32.8, smooth(0.05, 0.9, f.open))
+    const center = core ? inFlower(f, V(0, -0.44, 4.93)) : centers[i].clone()
+    const size = mix(25.9, 32.5, smooth(0.15, 0.94, f.open))
     const yaw = i ? -0.49 : 0.27
     const shot = view(center, (core ? 13.1 : size) * f.scale, yaw, 0.26, (core ? 1.14 : 4.83) * f.scale)
-    shot.focusOffset = depthOffset(shot, i ? f.stigma : f.anther) * (core ? 1 : 0.38)
-    return shot
+    shot.focusOffset = depthOffset(shot, i ? f.stigma : f.anther) * (core ? 1 : 0.81)
+    return core ? shot : openingFocus(shot, f, blooms?.[i].petals)
   }
-  const unfold = smooth(7, 37, p.t)
-  const center = V(-3.45, 0.15, 2.4).lerp(
-    V(portrait * (-0.9 + 14.4 * secondView), -2.2 - portrait * 1.26, 2 - portrait * 10 * secondView),
+  const unfold = smooth(8, 39, p.t)
+  const center = V(-3.17, 0.37, 2.4).lerp(
+    V(-0.31 + portrait * (-0.59 + 14.4 * secondView), -1.7 - portrait * 1.76, 2 - portrait * 10 * secondView),
     unfold
   )
-  const distance = mix(Math.max(22.8, 16.4 / aspect), Math.max(48.4, 46.5 / aspect), unfold)
+  const distance = mix(Math.max(28.5, 21.3 / aspect), Math.max(47.3, 46.5 / aspect), unfold)
   const panorama = view(center, distance, 0, 0, 5.7)
   const rack = w.target === 1 ? smooth(2, -7, p.moth.pos.z) : 0
   panorama.focusOffset = mix(-2.4, center.z - p.flowers[1].stigma.z - 1.5, rack)
-  return panorama
+  return openingFocus(panorama, p.flowers[0], blooms?.[0].petals)
 }
 
 export class Viewer {
-  constructor(canvas, scene, garden, invalidate, select) {
+  constructor(canvas, scene, garden, invalidate, select, blooms) {
     this.scene = scene
     this.garden = garden
+    this.blooms = blooms
     this.dew = garden.dew
     this.canvas = canvas
     this.camera = new T.PerspectiveCamera(36, 1, 0.08, 220)
@@ -308,7 +329,9 @@ export class Viewer {
   update(p, w, dt) {
     const c = this.camera
     const end =
-      this.mode === 'manual' ? this.manual : framing(this.mode, p, w, c.aspect, this.garden, this.dew, this.grain)
+      this.mode === 'manual'
+        ? this.manual
+        : framing(this.mode, p, w, c.aspect, this.garden, this.dew, this.grain, this.blooms)
     if (this.mode === 'manual' && this.lock) {
       const subject = this.lock()
       if (subject) {

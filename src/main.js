@@ -72,7 +72,7 @@ function run(maps) {
   let last = 0,
     pending = false,
     resized = true
-  const viewer = new Viewer(canvas, scene, garden, invalidate, select)
+  const viewer = new Viewer(canvas, scene, garden, invalidate, select, flowers)
 
   function invalidate() {
     if (!pending && !document.hidden) {

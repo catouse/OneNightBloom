@@ -23,8 +23,8 @@ const up = V().crossVectors(transverse, along)
 const antherCenter = ANTHER.clone().sub(ANTHER_OFFSET)
 const lobe = STIGMA.clone().sub(STIGMA_OFFSET)
 
-// The flower's first anther is an ellipsoid, with a dusting on its exposed
-// surface. The prominent grain at the lip is the one the camera starts on.
+// The exposed chamber follows the packing ellipse between the rolled
+// valves. The prominent grain at the lip is the one the camera starts on.
 export function pollenPatch(seed) {
   const rng = random(seed + 338)
   const grains = []
@@ -171,7 +171,12 @@ export function brush(w, p) {
     if (g.dose < resistance(g, receiving)) continue
     // Changing coordinates leaves the centre at the very same world point.
     if (receiving) g.shed = g.local.clone()
-    else g.socket = local.clone()
+    else {
+      // The impression stays in flower space even after the grain changes
+      // host a second time or falls off in flight.
+      g.imprint = g.local.clone()
+      g.socket = local.clone()
+    }
     adhere(g, local, receiving, scale)
     g.local.copy(local)
     g.shear = 0
@@ -236,9 +241,38 @@ function keepApart(grains, p) {
   }
 }
 
+// The oily coat between neighbouring grains can carry shear over a short
+// distance. Use this same reach for the visible strands of pollenkitt.
+export function adhesion(a, b, distance) {
+  return smooth(0.009, 0.002, distance - a.radius - b.radius) * (0.42 + 0.58 * sqrt(a.tack * b.tack))
+}
+
+const hold = (g) => 0.16 + fibers(g.local) * 0.52 + 0.23 * g.tack
+
+// Share the drag on a cluster before moving any member. The strength of
+// each individual anchor still decides when the grain breaks loose.
+function sharedDrag(grains) {
+  const carried = grains.filter((g) => g.place === 'coat')
+  const drag = new Map()
+  for (const a of carried) {
+    let sum = hold(a),
+      weight = 1
+    for (const b of carried) {
+      if (a === b) continue
+      const link = adhesion(a, b, a.local.distanceTo(b.local))
+      if (!link) continue
+      sum += link * hold(b)
+      weight += link
+    }
+    if (weight > 1) drag.set(a, sum / weight)
+  }
+  return drag
+}
+
 // Integrate wind exposure over time. Loose grains roll along the fibres first.
 export function carry(w, p) {
   const { wind, air } = p.env
+  const drag = wind && sharedDrag(w.pollen)
   for (const g of w.pollen) {
     if (g.roll) settle(g, w.step)
     if (g.place === 'air') {
@@ -265,13 +299,13 @@ export function carry(w, p) {
     }
     if (g.place !== 'coat') continue
     const age = (w.step - g.picked) / FPS
-    const press = fibers(g.local)
-    const grip = 0.16 + press * 0.52 + 0.23 * g.tack
+    const grip = hold(g)
     const flow = wind * (1 - p.moth.support * 0.86)
     const lift = flow * (1.38 - grip) * (0.016 / g.radius) * (1.54 - g.tack)
     g.shear = Math.max(0, g.shear + (lift - grip * 0.78) / FPS)
     if (age < 0.12) continue
-    const slip = ((flow * (1 - grip) + (1 - p.moth.support) * 0.025) * 0.044) / FPS
+    const friction = drag ? (drag.get(g) ?? grip) : grip
+    const slip = ((flow * (1 - friction) + (1 - p.moth.support) * 0.025) * 0.044) / FPS
     if (slip) {
       const move = air.clone().applyQuaternion(p.moth.q.clone().invert())
       const normal = g.local

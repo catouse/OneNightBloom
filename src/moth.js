@@ -3,6 +3,7 @@ import { eyes } from './eyes.js'
 import { fiberHeight, fibers } from './pollen.js'
 import { FPS, clamp, pollenPoint, GRAINS, inFlower, mix, random, smooth, TAU, V } from './simulation.js'
 import { exine } from './exine.js'
+import { pollenkitt } from './pollenkitt.js'
 import { proboscisPoint } from './proboscis.js'
 import { coat } from './coat.js'
 import { wings } from './wings.js'
@@ -431,6 +432,8 @@ export function createPollen(scene, seed) {
   scene.add(group)
   group.userData.subject = 'pollen'
   const { grain, others, material, colors, detail } = exine(group, GRAINS, seed)
+  const bind = pollenkitt(group)
+  const sites = new Array(GRAINS)
   const axis = V(1, 0, 0)
   const rot = new T.Quaternion()
   const spin = new T.Quaternion()
@@ -460,13 +463,15 @@ export function createPollen(scene, seed) {
       others.instanceColor.needsUpdate = true
     }
     const marked = w.pollen[selected]
-    grain.position.copy(pollenPoint(p, marked))
+    for (let i = 0; i < GRAINS; i++) sites[i] = pollenPoint(p, w.pollen[i])
+    grain.position.copy(sites[selected])
     grain.scale.setScalar(marked.radius)
     grain.quaternion.copy(orientation(p, marked))
-    detail(camera)
+    const near = detail(camera)
+    bind(w.pollen, sites, near)
     for (let k = 0; k < order.length; k++) {
       const g = w.pollen[order[k]]
-      instance(others, k, pollenPoint(p, g), g.radius, g.radius, g.radius, orientation(p, g))
+      instance(others, k, sites[order[k]], g.radius, g.radius, g.radius, orientation(p, g))
     }
     others.boundingSphere = null
     others.instanceMatrix.needsUpdate = true

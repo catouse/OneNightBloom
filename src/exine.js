@@ -184,6 +184,7 @@ export function exine(parent, count, seed) {
     const near = !camera || grain.scale.x * camera.zoom > 0.0031 * camera.position.distanceTo(grain.position)
     wall.geometry = near ? fine : far
     others.geometry = near ? nearby : far
+    return near
   }
   return { grain, others, material, colors, detail }
 }

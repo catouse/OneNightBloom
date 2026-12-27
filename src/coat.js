@@ -1,10 +1,24 @@
 import * as T from 'three'
-import { ANTHER, ANTHER_OFFSET, STIGMA, STIGMA_OFFSET, V, FPS, inFlower, smooth, random } from './anatomy.js'
-import { mesh, MICRO_CASTERS } from './geometry.js'
+import {
+  ANTHER,
+  ANTHER_OFFSET,
+  STIGMA,
+  STIGMA_OFFSET,
+  V,
+  FPS,
+  GRAINS,
+  inFlower,
+  smooth,
+  random,
+} from './anatomy.js'
+import { instance, mesh, MICRO_CASTERS } from './geometry.js'
 import { resistance } from './pollen.js'
+import { residue } from './pollenkitt.js'
 
 const organs = [ANTHER.clone().sub(ANTHER_OFFSET), STIGMA.clone().sub(STIGMA_OFFSET)]
-const lengths = [0, 0.34, 0.68, 0.87, 1]
+// Put most of the arc length samples where a loaded hair curls round the
+// exine. Each cross section is an ellipse with two independent terminal tips.
+const lengths = [0, 0.275, 0.49, 0.605, 0.672, 0.728, 0.78, 0.865, 0.94, 1]
 export const shaftVertices = (lengths.length - 1) * 4 + 2
 const weights = lengths.map((t) => t ** 1.43)
 
@@ -75,7 +89,7 @@ export function coat(parent, hairs, material) {
         tip.toArray(rest, end * 3)
         point.copy(tip)
         if (split) {
-          point.lerp(root, 0.011 + 0.062 * rng()).addScaledVector(narrow, (1.25 + 2.5 * rng()) * width.length())
+          point.lerp(root, 0.004 + 0.019 * rng()).addScaledVector(narrow, (0.77 + 1.26 * rng()) * width.length())
           indices.push(k - 4, k - 2, fork, k - 2, k - 4, end)
         }
         point.toArray(rest, fork * 3)
@@ -99,7 +113,7 @@ export function coat(parent, hairs, material) {
         .lerp(tip, t)
         .addScaledVector(n, lift * Math.sin(t * Math.PI))
         .addScaledVector(wide, bow * Math.sin(t * Math.PI) * (1.4 - t))
-      const radius = width.length() * (0.95 + 0.27 * (worn - 0.8)) * (1 - t ** 2.72)
+      const radius = width.length() * (0.95 + 0.27 * (worn - 0.8)) * (1 - t ** 3.4) ** 0.79
       for (let side = 0; side < 4; side++) {
         const axis = side % 2 ? narrow : wide
         const sign = side < 2 ? 1 : -1
@@ -122,24 +136,99 @@ export function coat(parent, hairs, material) {
   const position = new T.BufferAttribute(rest.slice(), 3).setUsage(T.DynamicDrawUsage)
   geometry.setIndex(indices)
   geometry.setAttribute('position', position)
-  geometry.setAttribute('normal', new T.BufferAttribute(normals, 3))
+  const normal = new T.BufferAttribute(normals.slice(), 3).setUsage(T.DynamicDrawUsage)
+  geometry.setAttribute('normal', normal)
   const tint = new T.BufferAttribute(colors.slice(), 3).setUsage(T.DynamicDrawUsage)
   geometry.setAttribute('color', tint)
   geometry.computeBoundingSphere()
   geometry.boundingSphere.radius += 0.16
   const shaft = material.clone()
-  shaft.side = T.FrontSide
-  shaft.roughness = 0.72
-  shaft.emissive.set(0x27190c)
-  mesh(parent, geometry, shaft, false).layers.enable(MICRO_CASTERS)
+  shaft.side = T.DoubleSide
+  shaft.roughness = 0.62
+  shaft.emissive.set(0x392714)
+  const tuft = mesh(parent, geometry, shaft, false)
+  tuft.name = 'Guard hairs'
+  tuft.layers.enable(MICRO_CASTERS)
+  const dust = residue(parent, GRAINS * 4)
   const delta = V(),
     bent = V(),
     local = V(),
     splay = V(),
-    grip = V()
+    grip = V(),
+    radial = V(),
+    hook = V()
   const bind = follicles(hairs)
   const stained = new Uint8Array(hairs.length)
+  const curled = new Uint8Array(hairs.length)
   const rotation = new T.Quaternion()
+  const turn = new T.Quaternion()
+  const curve = lengths.map(() => V())
+  const baseLine = lengths.map(() => V())
+  const last = lengths.length - 1
+  const approach = new T.CubicBezierCurve3()
+  // Carry the local cross section (including its split tip) through the
+  // bend. Only the handful of load-bearing hairs need new surface normals.
+  function wrap(h, center, radius, arc, load) {
+    const { n, root, tip } = hairs[h]
+    const base = h * shaftVertices
+    // Join the shaft to a short spiral with matching position and tangent.
+    // The spiral tightens until its final point lies on the grain itself.
+    const join = 0.78,
+      sweep = 0.81
+    const angle = arc - sweep
+    approach.v0.copy(root)
+    approach.v1.lerpVectors(root, tip, 0.34)
+    hook.copy(radial).multiplyScalar(Math.sin(angle)).addScaledVector(n, -Math.cos(angle))
+    approach.v3.copy(center).addScaledVector(hook, radius * 1.22)
+    tangent.copy(radial).multiplyScalar(Math.cos(angle)).addScaledVector(n, Math.sin(angle))
+    tangent.multiplyScalar(sweep * 1.22).addScaledVector(hook, -0.22)
+    approach.v2.copy(approach.v3).addScaledVector(tangent, (-radius * join) / (3 * (1 - join)))
+    for (let j = 0; j <= last; j++) {
+      const i = 3 * (base + 4 * j)
+      const restSite = baseLine[j]
+      if (j === last) restSite.copy(tip)
+      else restSite.fromArray(rest, i).lerp(point.fromArray(rest, i + 6), 0.5)
+      const t = lengths[j]
+      const site = curve[j].copy(restSite).addScaledVector(delta, weights[j])
+      if (!j) continue
+      if (j === last) {
+        site.lerp(grip, load)
+        continue
+      }
+      if (t <= join) approach.getPoint(t / join, hook)
+      else {
+        const u = (1 - t) / (1 - join)
+        const a = arc - sweep * u
+        const r = radius * (1 + 0.22 * u)
+        hook
+          .copy(center)
+          .addScaledVector(radial, r * Math.sin(a))
+          .addScaledVector(n, -r * Math.cos(a))
+      }
+      site.lerp(hook, load)
+      hook.subVectors(site, center)
+      const gap = hook.length()
+      const r = radius * (1 + 0.92 * (1 - t))
+      if (gap < r) site.addScaledVector(hook, load * (r / Math.max(1e-6, gap) - 1))
+    }
+    for (let j = 1; j <= last; j++) {
+      const to = Math.min(last, j + 1)
+      tangent.subVectors(baseLine[to], baseLine[j - 1]).normalize()
+      wide.subVectors(curve[to], curve[j - 1]).normalize()
+      turn.setFromUnitVectors(tangent, wide)
+      for (let s = 0; s < (j === last ? 2 : 4); s++) {
+        const offset = 3 * (base + j * 4 + s)
+        point
+          .fromArray(rest, offset)
+          .sub(baseLine[j])
+          .applyQuaternion(turn)
+          .add(curve[j])
+          .toArray(position.array, offset)
+        point.fromArray(normals, offset).applyQuaternion(turn).toArray(normal.array, offset)
+      }
+    }
+    curled[h] = 1
+  }
   let deformed = false
   return (p, w) => {
     const m = p.moth,
@@ -165,11 +254,13 @@ export function coat(parent, hairs, material) {
     if (!touching && !attached.length && !deformed && !loaded) return
     deformed = touching || attached.length > 0 || loaded
     const bindings = bind(w.pollen, approaching)
+    dust.count = 0
     const align = f.q.clone().invert().multiply(m.q)
     const scale = f.scale * f.core
     if (!i) align.premultiply(antherBasis)
+    let changedNormals = false
     for (let h = 0; h < hairs.length; h++) {
-      const { tip, n } = hairs[h]
+      const { root, tip, n } = hairs[h]
       bent.copy(tip)
       if (touching) {
         local.subVectors(tip, organ).applyQuaternion(align)
@@ -202,21 +293,29 @@ export function coat(parent, hairs, material) {
           splay.addScaledVector(delta.addScaledVector(n, -height), (0.46 * r * force) / Math.sqrt(lateral))
       }
       bent.addScaledVector(n, -compression).add(splay.clampLength(0, 0.025))
+      // The shorter undercoat stops a compressed shaft from folding back
+      // through its own root when the thorax presses into the flower.
+      const rise = delta.subVectors(tip, root).dot(n)
+      const crushed = delta.subVectors(tip, bent).dot(n)
+      if (crushed > 0.66 * rise) bent.addScaledVector(n, crushed - 0.66 * rise)
       const grain = bindings[h]
-      let load = 0
+      let load = 0,
+        arc = 0
       if (grain) {
         const place = grain.shed ?? grain.local
         const free = grain.deposited ?? grain.released
         load = grain.load ?? (grain.shed ? 1 - smooth(0, 0.33, p.t - free / FPS) : 1)
         if (load > 0) {
-          // Touch the inward hemisphere. The tip slides aside while the
-          // base remains rooted and the supporting shaft bows around it.
+          // The side of the socket is fixed even as the grain rolls. The
+          // tines reach different heights on the flanks of the same grain.
+          radial.subVectors(tip, grain.socket).projectOnPlane(n)
+          if (radial.lengthSq() < 1e-10) radial.copy(hairs[h].width).projectOnPlane(n)
+          radial.normalize()
+          arc = 1.48 + 0.28 * Math.sin(h * 2.39)
           grip
-            .subVectors(tip, place)
-            .projectOnPlane(n)
-            .setLength(0.8 * grain.radius)
-          grip.addScaledVector(n, -0.6 * grain.radius).add(place)
-          bent.lerp(grip, load)
+            .copy(place)
+            .addScaledVector(radial, Math.sin(arc) * grain.radius)
+            .addScaledVector(n, -Math.cos(arc) * grain.radius)
         }
       }
       // A fine ochre trace on a brushed scale belongs to that scale. It is
@@ -224,9 +323,9 @@ export function coat(parent, hairs, material) {
       const stain = Number(!!grain?.shed)
       if (stained[h] !== stain) {
         stained[h] = stain
-        for (let j = 8; j < shaftVertices; j++) {
+        for (let j = 12; j < shaftVertices; j++) {
           const k = shaftVertices * h + j,
-            amount = stain * (j === shaftVertices - 1 ? 0.79 : j >= 12 ? 0.59 : 0.18)
+            amount = stain * (j === shaftVertices - 1 ? 0.79 : lengths[j >> 2] > 0.84 ? 0.59 : 0.18)
           tint.setXYZ(
             k,
             colors[3 * k] + amount * 0.8,
@@ -237,15 +336,38 @@ export function coat(parent, hairs, material) {
         tint.needsUpdate = true
       }
       delta.subVectors(bent, tip)
-      for (let j = 4; j < shaftVertices; j++) {
-        const k = (shaftVertices * h + j) * 3,
-          amount = weights[j >> 2]
-        position.array[k] = rest[k] + delta.x * amount
-        position.array[k + 1] = rest[k + 1] + delta.y * amount
-        position.array[k + 2] = rest[k + 2] + delta.z * amount
+      if (load) {
+        wrap(h, grain.shed ?? grain.local, grain.radius, arc, load)
+        changedNormals = true
+      } else {
+        const offset = h * shaftVertices * 3
+        if (curled[h]) {
+          normal.array.set(normals.subarray(offset, offset + shaftVertices * 3), offset)
+          curled[h] = 0
+          changedNormals = true
+        }
+        for (let j = 4; j < shaftVertices; j++) {
+          const k = offset + j * 3,
+            amount = weights[j >> 2]
+          position.array[k] = rest[k] + delta.x * amount
+          position.array[k + 1] = rest[k + 1] + delta.y * amount
+          position.array[k + 2] = rest[k + 2] + delta.z * amount
+        }
+      }
+      if (stain) {
+        // Attach flakes to a vertex of the recovering shaft, not the
+        // empty socket in which the grain used to sit.
+        const index = shaftVertices * h + 4 * (last - 1 - (h % 3)) + (h % 4)
+        point.fromBufferAttribute(position, index)
+        narrow.fromBufferAttribute(normal, index)
+        const r = grain.radius * (0.09 + 0.035 * Math.cos(h))
+        instance(dust, dust.count++, point, r, r, r, narrow)
       }
     }
+    dust.instanceMatrix.needsUpdate = true
+    dust.boundingSphere = null
     position.needsUpdate = true
+    if (changedNormals) normal.needsUpdate = true
   }
 }
 

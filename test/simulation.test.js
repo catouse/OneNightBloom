@@ -7,6 +7,7 @@ import {
   FPS,
   GRAINS,
   Night,
+  V,
   onMoth,
   sample,
   tick,
@@ -16,11 +17,43 @@ import {
   pollenPoint,
 } from '../src/simulation.js'
 import { framing } from '../src/camera.js'
+import { adhesion, carry } from '../src/pollen.js'
 
 const close = (a, b, epsilon = 1e-9) => assert.ok(Math.abs(a - b) < epsilon, a + ' ≠ ' + b)
 const inventory = (w) =>
   ['anther', 'coat', 'stigma'].map((place) => w.pollen.filter((g) => g.place === place).length)
 const allSteps = END * FPS
+
+test('a short pollenkitt bridge couples drift without moving a distant neighbour', () => {
+  const w = createWorld()
+  w.step = FPS
+  const p = sample(w)
+  p.moth.q.identity()
+  p.moth.support = 0
+  p.env.wind = 0.82
+  p.env.air.set(1, 0, 0)
+  const pair = w.pollen.slice(0, 2).map((g, i) => ({
+    ...g,
+    radius: 0.014,
+    picked: 1,
+    place: 'coat',
+    tack: i ? 0.98 : 0.2,
+    local: V(0, -0.81, 0.032 * i),
+  }))
+  function drift(grains) {
+    w.pollen = grains.map((g) => ({ ...g, local: g.local.clone() }))
+    carry(w, p)
+    return w.pollen.map((g) => g.local.x)
+  }
+  const free = pair.map((g) => drift([g])[0])
+  const together = drift(pair)
+  assert.ok(adhesion(...pair, 0.032) > 0)
+  assert.ok(Math.abs(together[0] - together[1]) < Math.abs(free[0] - free[1]))
+  assert.deepEqual(drift(pair.slice().reverse()).reverse(), together)
+  pair[1].local.z = 0.08
+  assert.equal(adhesion(...pair, 0.08), 0)
+  assert.equal(drift(pair)[0], free[0])
+})
 
 test('a grain touches both surfaces before changing hands and keeps its ID', () => {
   const w = createWorld()

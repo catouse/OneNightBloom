@@ -187,6 +187,10 @@ void main() {
   float farBack = step(clipping.y * .995, z);
   float r = radius * abs(circle(z));
   float noise = random(gl_FragCoord.xy);
+  // Compare neighbours to the local tangent plane. A sloping sheet in
+  // focus otherwise darkens itself in the pattern of the sampling kernel.
+  vec2 gradient=vec2(dFdx(z),dFdy(z));
+  gradient*=1.-smoothstep(.002,.009,length(gradient)/z);
   vec3 color = radiance(st,z);
   vec2 field = st-.5;
   vec2 shift = texel*field*dot(field,field)*1.91;
@@ -205,7 +209,8 @@ void main() {
     float unit = z * .03;
     float along = .9;
     for(int i=0;i<10;i++) {
-      float delta = (z - distanceAt(st + offset * texel * along * viewport.y/850.))/unit;
+      vec2 stepPx=offset*along*viewport.y/850.;
+      float delta = (z+dot(gradient,stepPx)-distanceAt(st+stepPx*texel))/unit;
       occlusion += smoothstep(.015, .18, delta) * (1. - smoothstep(.22,1.15,delta));
       offset = rotation * offset;
       along += 1.08;

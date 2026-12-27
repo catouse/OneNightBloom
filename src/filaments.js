@@ -16,17 +16,49 @@ import {
   onMoth,
 } from './anatomy.js'
 import { tube, combine, instance, instances } from './geometry.js'
+import { chambers, loosePowder, pollenBed, sac } from './anthers.js'
 
 const { cos, sin } = Math
 const color = (v) => new T.Color(v)
 const gold = new T.MeshStandardMaterial({ color: 0xffbd40, roughness: 0.68, emissive: 0x442507 })
 
+// Light crosses the sides of a translucent filament, grazing its fibres.
+// Sample the light after shadowing so a petal can still shade the whole stem.
+const filamentLight = T.ShaderChunk.lights_fragment_begin.replaceAll(
+  'RE_Direct( directLight,',
+  'scatter += directLight.color * max(0., .26-.72*dot(normal,directLight.direction)); RE_Direct( directLight,'
+)
+
+function threads(ivory) {
+  const material = ivory.clone()
+  material.vertexColors = true
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader =
+      'varying vec2 strandUV;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n strandUV=uv;')
+    shader.fragmentShader =
+      'varying vec2 strandUV;\n' +
+      shader.fragmentShader
+        .replace('#include <lights_fragment_begin>', 'vec3 scatter=vec3(0.);\n' + filamentLight)
+        .replace(
+          '#include <opaque_fragment>',
+          /* glsl */ `
+        float a = strandUV.y*6.283185 + .13*sin(strandUV.x*16.);
+        float rib = (.13*sin(a*7.)+.065*cos(a*13.))*(1.-smoothstep(.01,.069,fwidth(strandUV.y)));
+        float through = 1.-abs(dot(normal, normalize(vViewPosition)));
+        outgoingLight += scatter * diffuseColor.rgb * (.052+.133*through);
+        outgoingLight *= 1.+rib;
+        #include <opaque_fragment>
+      `
+        )
+  }
+  return material
+}
+
 // Find six reachable, distinct anthers in the fully open, unloaded flower.
 // This rest frame doesn't depend on which frame the viewer renders first.
-function footholds(strands, index) {
-  const { yaw, tilt, scale } = flowers[index]
-  const rotation = new T.Quaternion().setFromEuler(new T.Euler(-tilt, yaw, 0, 'YXZ')).invert()
-  const up = V(0, 1, 0).applyQuaternion(rotation)
+function footholds(strands, index, rotation, up) {
+  const { scale } = flowers[index]
   const pose = rotation.multiply(poseRotation(landing[index], 0.12, -0.08))
   const holds = []
   for (const side of [-1, 1])
@@ -67,6 +99,8 @@ function footholds(strands, index) {
 export function filamentBed(core, rng, second, pollen, ivory) {
   const contacts = Array.from({ length: GRAINS }, () => new T.Vector4())
   const countNear = { value: 0 }
+  const imprints = Array.from({ length: GRAINS }, () => new T.Vector4())
+  const lifted = { value: 0 }
   const yellow = new T.MeshStandardMaterial({
     color: 0xfff4b4,
     map: pollen,
@@ -80,19 +114,52 @@ export function filamentBed(core, rng, second, pollen, ivory) {
   yellow.onBeforeCompile = (shader) => {
     shader.uniforms.grainSites = { value: contacts }
     shader.uniforms.siteCount = countNear
+    shader.uniforms.imprints = { value: imprints }
+    shader.uniforms.lifted = lifted
     shader.vertexShader =
-      'varying vec4 vAnther;\n' +
+      'varying vec4 vAnther; varying float vCleft;\n' +
       shader.vertexShader.replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-      vAnther=vec4((instanceMatrix*vec4(position,1.)).xyz,float(gl_InstanceID));`
+      vAnther=vec4((instanceMatrix*vec4(position,1.)).xyz,float(gl_InstanceID));
+      vCleft=1.-smoothstep(.0,.34,abs(position.x)/max(.001,length(position.xz)));`
       )
     shader.fragmentShader =
-      `uniform vec4 grainSites[${GRAINS}]; uniform int siteCount; varying vec4 vAnther;\n` + shader.fragmentShader
-    shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <opaque_fragment>',
-      /* glsl */ `
+      `uniform vec4 grainSites[${GRAINS}], imprints[${GRAINS}]; uniform int siteCount, lifted; varying vec4 vAnther; varying float vCleft;\n` +
+      shader.fragmentShader
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <normal_fragment_maps>',
+        /* glsl */ `
+      vec3 unbroken = normal;
+      #include <normal_fragment_maps>
+      if (vAnther.w<.5 && lifted>0){
+        // A departing grain exposes smoother amber tissue. The streak
+        // follows the brush and ends in a ragged crescent of loose dust.
+        float worn=0., rim=0.;
+        float fleck=texture2D(map,vMapUv*vec2(1.53,1.17)).g;
+        for(int i=0;i<lifted;i++){
+          vec4 hollow=imprints[i];
+          vec3 d=(vAnther.xyz-hollow.xyz)/hollow.w;
+          d.x-=clamp(d.x,-.22,.76);
+          float edge=dot(d,d)+.46*(fleck-.5);
+          worn=max(worn,1.-smoothstep(.92,1.84,edge));
+          rim=max(rim,1.-smoothstep(.0,.81,abs(edge-1.76)));
+        }
+        float bare=worn*(1.-.43*fleck);
+        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.36,.106,.022),bare);
+        normal=normalize(mix(normal,unbroken,.87*bare));
+        totalEmissiveRadiance*=1.-.94*bare;
+        roughnessFactor-=bare*.23;
+        diffuseColor.rgb+=vec3(.38,.21,.044)*rim*fleck;
+      }
+    `
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        /* glsl */ `
       outgoingLight *= vec3(1.37,2.03,2.2);
+      outgoingLight *= 1.-vCleft*vec3(.62,.75,.88);
       // Local loss of diffuse sky below each grain, including the side
       // facing the camera when its cast shadow falls behind the lip.
       if(vAnther.w<.5 && siteCount>0){
@@ -107,7 +174,7 @@ export function filamentBed(core, rng, second, pollen, ivory) {
       }
       #include <opaque_fragment>
     `
-    )
+      )
   }
   const count = second ? 106 : 145
   const segments = second ? 12 : 17
@@ -118,20 +185,8 @@ export function filamentBed(core, rng, second, pollen, ivory) {
   const ledge = second
     ? [V(1.44, 0.41, 5.8), V(-0.71, -0.14, 5.83)]
     : [V(1.41, -1.39, 5.55), V(2.14, -1.66, 6.28), V(2.98, -1.86, 5.83), V(3.24, -1.06, 5.58)]
-  const antherShape = new T.SphereGeometry(1, 28, 17)
-  const shell = antherShape.attributes.position
-  for (let j = 0; j < shell.count; j++) {
-    const x = shell.getX(j),
-      y = shell.getY(j),
-      z = shell.getZ(j)
-    // Put the groove on the back. The exposed half is the same ellipsoid
-    // the pollen patch sits on, including at the shoulders of the anther.
-    const back = smooth(0.086, -0.29, z - x)
-    const ridge = 1 - back * 0.19 * smooth(0.48, 0, Math.abs(x))
-    shell.setXYZ(j, x * (1 + back * 0.14 * sin(y * 3.6)), y, z * ridge)
-  }
-  antherShape.computeVertexNormals()
-  const anthers = instances(core, yellow, count, antherShape)
+  const anthers = instances(core, yellow, count, pollenBed())
+  anthers.name = 'Pollen sacs'
   const dustCount = second ? 10 : 17
   const dust = instances(
     core,
@@ -140,7 +195,9 @@ export function filamentBed(core, rng, second, pollen, ivory) {
     new T.IcosahedronGeometry(1, 1),
     false
   )
-  const up = V(0, 1, 0)
+  const { yaw, tilt } = flowers[Number(second)]
+  const rotation = new T.Quaternion().setFromEuler(new T.Euler(-tilt, yaw, 0, 'YXZ')).invert()
+  const up = V(0, 1, 0).applyQuaternion(rotation)
   for (let i = 0; i < count; i++) {
     const angle = (i * 2.399963 + rng() * 0.13) % TAU
     // Filaments from the same pocket lean towards each other. Independent
@@ -165,7 +222,24 @@ export function filamentBed(core, rng, second, pollen, ivory) {
       .add(V(0.16 * cos(a) - lean * 0.68 * sin(a), -sag * 0.82 + lean * 0.67 * cos(a), 0.09 + 0.21 * branch()))
     const girth = 0.018 + 0.018 * rng()
     const curve = new T.CubicBezierCurve3(root, mid, shoulder, tip)
-    const strand = tube(curve.getPoints(7), (u) => girth * (1.33 - 0.66 * u), segments, 5)
+    const strand = tube(
+      curve.getPoints(7),
+      (u) =>
+        girth *
+        (1.38 - 0.82 * u + 0.24 * smooth(0.84, 1, u) + 0.086 * sin(u * 10 + a * 6) + 0.038 * cos(23 * u + lean)),
+      segments,
+      5
+    )
+    const tintAt = new T.BufferAttribute(new Float32Array(strand.attributes.position.array.length), 3)
+    const pale = 0.88 + 0.16 * cos(6.5 * a)
+    for (let k = 0; k < tintAt.count; k++) {
+      const u = strand.attributes.uv.getX(k),
+        v = strand.attributes.uv.getY(k)
+      const wet = smooth(0.16, 0.92, u)
+      const fibre = pale * (0.93 + 0.087 * sin(a + TAU * v + 0.61 * sin(u * 12)))
+      tintAt.setXYZ(k, fibre * (0.59 + 0.52 * wet), fibre * (0.72 + 0.39 * wet), fibre * (0.63 + 0.53 * wet))
+    }
+    strand.setAttribute('color', tintAt)
     filaments.push(strand)
     strands.push({
       rest: tip.clone(),
@@ -177,18 +251,27 @@ export function filamentBed(core, rng, second, pollen, ivory) {
       closed: -1,
     })
     const direction = i ? V(-sin(a + lean), cos(a + lean), (rng() - 0.5) * 1.9).normalize() : lip.axis
-    const q = new T.Quaternion().setFromUnitVectors(up, direction)
+    // Orient one chamber towards the landing surface. The donor's seam
+    // brackets the whole arc used by pollenPatch.
+    const exposed = (i ? up.clone() : V(0, 1, 0))
+      .projectOnPlane(direction)
+      .normalize()
+      .applyAxisAngle(direction, i ? 1.14 * sin(angle * 41) : 0.65)
+    const q = new T.Quaternion().setFromRotationMatrix(
+      new T.Matrix4().makeBasis(exposed, direction, V().crossVectors(exposed, direction))
+    )
     const length = i ? 0.13 + 0.135 * rng() : lip.length
     const radius = i ? 0.061 + 0.038 * rng() : lip.radius
     Object.assign(strands[i], { axis: direction, r: radius, h: length, load: 0 })
-    const tint = color(0xffedc4).lerp(color(0xfffffc), rng())
+    const tint = color(0xffbd79).lerp(color(0xffffee), rng())
     instance(anthers, i, tip, radius, length, radius, q, tint)
     tips.push(tip)
     for (let j = 0; j < dustCount; j++) {
       const y = 2 * rng() - 1,
         a = TAU * rng()
-      const w = 0.98 * radius * Math.sqrt(1 - y * y)
-      const p = V(cos(a) * w, y * length, sin(a) * w)
+      const w = 0.98 * Math.sqrt(1 - y * y)
+      const p = sac(cos(a) * w, y, sin(a) * w)
+        .multiply(V(radius, length, radius))
         .applyQuaternion(q)
         .add(tip)
       const size = 0.009 + 0.012 * rng()
@@ -196,8 +279,12 @@ export function filamentBed(core, rng, second, pollen, ivory) {
       if (i || second) instance(dust, (second ? i : i - 1) * dustCount + j, p, size)
     }
   }
-  const holds = footholds(strands, Number(second))
-  const geometry = combine(core, filaments, ivory).geometry
+  const holds = footholds(strands, Number(second), rotation, up)
+  const powderMarks = !second && loosePowder(core, anthers)
+  const open = chambers(core, anthers, strands, second)
+  const stem = combine(core, filaments, threads(ivory))
+  stem.name = 'Filaments'
+  const geometry = stem.geometry
   const { position, normal } = geometry.attributes
   const rest = position.array.slice(),
     normals = normal.array.slice()
@@ -224,9 +311,15 @@ export function filamentBed(core, rng, second, pollen, ivory) {
   // carry the anther and its grains by the exact displacement of the tip.
   function unfurl(f) {
     countNear.value = 0
+    lifted.value = 0
+    if (powderMarks) powderMarks(f.pollen)
     if (!second && f.core > 0.94) {
       const inverse = f.visitor && f.q.clone().invert()
       for (const g of f.pollen) {
+        if (g.imprint) {
+          const site = g.imprint
+          imprints[lifted.value++].set(site.x, site.y, site.z, g.radius)
+        }
         let local = g.local
         if (g.place === 'coat' && f.visitor) {
           local = onMoth(f.visitor, g.local)
@@ -283,6 +376,7 @@ export function filamentBed(core, rng, second, pollen, ivory) {
       anthers.instanceMatrix.needsUpdate = dust.instanceMatrix.needsUpdate = true
       anthers.boundingSphere = dust.boundingSphere = geometry.boundingSphere
     }
+    open(f.age, moved)
   }
   return { tips, holds, dust, unfurl }
 }

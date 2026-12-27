@@ -312,6 +312,54 @@ test('changing the followed grain preserves each grain’s tint and pose', () =>
   assert.ok(marked.quaternion.equals(orientation))
 })
 
+test('nearby grains share a neck across a handoff until their surfaces separate', () => {
+  const scene = new T.Scene(),
+    night = new Night()
+  const update = createPollen(scene, night.seed)
+  const w = night.seek(78 * FPS),
+    p = sample(w)
+  const links = scene.getObjectByName('Pollenkitt')
+  const camera = new T.PerspectiveCamera(36)
+  update(p, w)
+  assert.ok(links.count > 0)
+  const connections = links.instanceMatrix.array.slice(0, links.count * 16)
+  for (let i = 0; i < links.count; i++) {
+    const point = V().fromArray(connections, i * 16 + 12)
+    const close = w.pollen.filter((g) => pollenPoint(p, g).distanceTo(point) < g.radius + 0.005)
+    assert.ok(close.length >= 2)
+  }
+  camera.position.copy(pollenPoint(p, w.pollen[0])).add(V(0, 0, 50))
+  update(p, w, 0, camera)
+  assert.equal(links.count, 0)
+  update(p, w, 1)
+  assert.deepEqual(links.instanceMatrix.array.subarray(0, links.count * 16), connections)
+  // Carry one grain away from a neighbour on the anther. Inspect the
+  // cross section independently of all other grains and the active ID.
+  const [a, b] = w.pollen
+  a.place = 'anther'
+  a.local = V(2, -1, 6)
+  b.place = 'coat'
+  const origin = pollenPoint(p, a)
+  function neck(gap) {
+    b.local = origin
+      .clone()
+      .add(V(a.radius + b.radius + gap, 0, 0))
+      .sub(p.moth.pos)
+      .applyQuaternion(p.moth.q.clone().invert())
+    update(p, w)
+    const matrix = new T.Matrix4()
+    for (let i = 0; i < links.count; i++) {
+      links.getMatrixAt(i, matrix)
+      if (V().setFromMatrixPosition(matrix).distanceTo(origin) < a.radius + 0.005)
+        return V().setFromMatrixScale(matrix).x
+    }
+    return 0
+  }
+  assert.ok(neck(0.002) > neck(0.007))
+  assert.ok(neck(0.007) > 0)
+  assert.equal(neck(0.011), 0)
+})
+
 test('the second grain remains visible between the legs before and after pickup', () => {
   const scene = new T.Scene(),
     night = new Night(528),
@@ -510,16 +558,14 @@ test('six separate tarsi load the anthers they touch and the stems recover even 
 
 test('grains roll into actual guard hairs, leave a stain and bend the receptive papillae locally', () => {
   const { at, flowers, moth, night } = visit()
-  const coat = moth.group.children.find(
-    (c) =>
-      c.geometry?.attributes.position.usage === T.DynamicDrawUsage && c.geometry.attributes.position.count > 1000
-  ).geometry.attributes
+  const coat = moth.group.getObjectByName('Guard hairs').geometry.attributes
   const cells = flowers[1].core.getObjectByName('Stigma papillae')
   const before = cells.instanceMatrix.array.slice()
   const film = flowers[1].core.getObjectByName('Stigma film')
   const initial = film.count
   assert.ok(initial > 0 && film.material.transparent)
   const clean = coat.color.array.slice()
+  const normals = coat.normal.array.slice()
   at(75.12)
   const start = night.world.pollen[0].local.clone()
   at(75.6)
@@ -532,7 +578,26 @@ test('grains roll into actual guard hairs, leave a stain and bend the receptive 
       let count = 0
       for (let i = shaftVertices - 1; i < coat.position.count; i += shaftVertices) {
         const d = V().fromBufferAttribute(coat.position, i).distanceTo(g.local)
-        if (Math.abs(d - g.radius) < 1e-6) count++
+        if (Math.abs(d - g.radius) >= 1e-6) continue
+        count++
+        // Section centres stay outside the shell and turn progressively
+        // round the sides of the grain. Check the actual rendered vertices.
+        let prior, tangent
+        for (let k = i - shaftVertices + 1; k <= i - 1; k += 4) {
+          const point =
+            k === i - 1
+              ? V().fromBufferAttribute(coat.position, i)
+              : V()
+                  .fromBufferAttribute(coat.position, k)
+                  .lerp(V().fromBufferAttribute(coat.position, k + 2), 0.5)
+          assert.ok(point.distanceTo(g.local) >= g.radius - 1e-6)
+          if (prior) {
+            const next = point.clone().sub(prior)
+            if (tangent) assert.ok(next.angleTo(tangent) < Math.PI * 0.45)
+            tangent = next
+          }
+          prior = point
+        }
       }
       assert.ok(count >= 3, 'missing contact for grain ' + g.id + ' at ' + t)
     }
@@ -551,10 +616,53 @@ test('grains roll into actual guard hairs, leave a stain and bend the receptive 
   at(72)
   assert.equal(film.count, initial)
   assert.deepEqual(coat.color.array, clean)
+  assert.deepEqual(coat.normal.array, normals)
   assert.deepEqual(cells.instanceMatrix.array, before)
   at(106)
   assert.deepEqual(cells.instanceMatrix.array, wet)
   assert.deepEqual(film.instanceMatrix.array.subarray(0, film.count * 16), necks)
+})
+
+test('residue stays on the brushed surfaces while a deposited grain gradually wets and replays', () => {
+  const { at, night, flowers, moth } = visit()
+  const powder = flowers[0].core.getObjectByName('Pollen residue')
+  const stains = moth.group.getObjectByName('Pollen residue')
+  const coat = moth.group.getObjectByName('Guard hairs').geometry.attributes.position
+  const film = flowers[1].core.getObjectByName('Wetting fronts')
+  at(85)
+  assert.equal(powder.count, 3 * night.world.pollen.filter((g) => g.imprint).length)
+  const marks = powder.instanceMatrix.array.slice(0, powder.count * 16)
+  assert.equal(stains.count, 0)
+  assert.equal(film.count, 0)
+  const read = (t) => {
+    at(t)
+    assert.equal(film.count, night.world.pollen.filter((g) => g.deposited && g.deposited < t * FPS).length)
+    const matrix = new T.Matrix4()
+    film.getMatrixAt(0, matrix)
+    return V().setFromMatrixScale(matrix)
+  }
+  const onset = read(105.4),
+    rising = read(106),
+    settled = read(107.5)
+  assert.ok(onset.x < rising.x && rising.x < settled.x)
+  assert.ok(onset.y < rising.y && rising.y < settled.y)
+  assert.deepEqual(read(114), settled)
+  assert.deepEqual(powder.instanceMatrix.array.subarray(0, powder.count * 16), marks)
+  assert.ok(stains.count > 0)
+  const vertices = new Set()
+  for (let i = 0; i < coat.count; i++) vertices.add(V().fromBufferAttribute(coat, i).toArray().join())
+  for (let i = 0; i < stains.count; i++)
+    assert.ok(
+      vertices.has(
+        V()
+          .fromArray(stains.instanceMatrix.array, i * 16 + 12)
+          .toArray()
+          .join()
+      )
+    )
+  at(71)
+  assert.equal(stains.count + powder.count + film.count, 0)
+  assert.deepEqual(read(106), rising)
 })
 
 test('each settled grain touches a papilla or its liquid film after the moth leaves', () => {

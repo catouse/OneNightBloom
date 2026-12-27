@@ -1,12 +1,84 @@
 import * as T from 'three'
-import { LOBE, STIGMA, STIGMA_OFFSET, V, TAU, random, onMoth, smooth } from './anatomy.js'
-import { tube, combine, instance, instances, MICRO_CASTERS } from './geometry.js'
+import { FPS, GRAINS, LOBE, STIGMA, STIGMA_OFFSET, V, TAU, flowers, random, onMoth, smooth } from './anatomy.js'
+import { tube, combine, instance, instances, surface, MICRO_CASTERS, Y } from './geometry.js'
 
 const { cos, sin } = Math
+const lobe = STIGMA.clone().sub(STIGMA_OFFSET)
+
+// A thin meniscus climbs the lower spines of a deposited grain. Its skirt
+// sinks into the papillae; the broken upper edge turns back into the wall.
+function menisci(core, dew) {
+  const profile = [
+    [1.24, -0.22],
+    [1.18, -0.035],
+    [1.05, 0.048],
+    [0.97, 0.2],
+    [0.98, 0.34],
+    [1.043, 0.436],
+    [0.994, 0.491],
+    [0.84, 0.54],
+  ]
+  const tint = []
+  const shape = surface(profile.length - 1, 52, (u, v) => {
+    const a = u * TAU
+    const [r, h] = profile[Math.round(v * (profile.length - 1))]
+    const edge = 0.12 * sin(3 * a + 1.5 * v) + 0.062 * cos(7 * a) + 0.04 * sin(11 * a - v)
+    const w = r + (1 - 0.71 * v) * edge
+    tint.push(1, 0.89 + edge * 0.5, 0.72, smooth(0, 0.52, v) * (0.72 + 1.3 * edge))
+    return V(w * cos(a), h + edge * (0.3 + v * 0.53), -w * sin(a))
+  })
+  shape.setAttribute('color', new T.Float32BufferAttribute(tint, 4))
+  const fluid = new T.MeshStandardMaterial({
+    vertexColors: true,
+    color: 0xffdf89,
+    roughness: 0.082,
+    transparent: true,
+    opacity: 0.65,
+    depthWrite: false,
+    side: T.DoubleSide,
+    forceSinglePass: true,
+  })
+  fluid.onBeforeCompile = (shader) => {
+    dew.wet(shader)
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      /* glsl */ `
+      // The curved wet edge catches the rim light above the shadow of
+      // the grain. Leave the underlying papillae visible at normal incidence.
+      outgoingLight += .41*glints(reflected,56.) + (.09+.42*grazing)*gardenReflection(reflected,1.9);
+      diffuseColor.a = min(.87, diffuseColor.a*(.81+1.78*grazing));
+      #include <opaque_fragment>
+    `
+    )
+  }
+  const film = instances(core, fluid, GRAINS, shape, false)
+  film.name = 'Wetting fronts'
+  film.instanceMatrix.setUsage(T.DynamicDrawUsage)
+  film.count = 0
+  film.boundingSphere = new T.Sphere(STIGMA.clone(), 0.45)
+  const axis = V(),
+    seat = V()
+  const pose = new T.Quaternion(),
+    twist = new T.Quaternion()
+  return (contacts) => {
+    film.count = 0
+    for (const g of contacts) {
+      if (!g.wet) continue
+      axis.subVectors(g.local, lobe).divide(LOBE).divide(LOBE).normalize()
+      seat.copy(g.local).addScaledVector(axis, -0.91 * g.r)
+      pose.setFromUnitVectors(Y, axis).multiply(twist.setFromAxisAngle(Y, TAU * g.patch))
+      const width = g.r * (0.38 + 0.62 * g.wet)
+      const height = g.r * (0.08 + 0.92 * g.wet)
+      instance(film, film.count++, seat, width, height, width, pose)
+    }
+    film.instanceMatrix.needsUpdate = true
+  }
+}
 
 // Capillary necks end inside both wet surfaces. Use a fixed neighbour list
 // in the unloaded lobe, then update just the endpoints as the papillae flex.
 function secretionFilm(core, tips, dew) {
+  const wetting = menisci(core, dew)
   const links = []
   for (const [i, a] of tips.entries()) {
     let nearest,
@@ -52,7 +124,8 @@ function secretionFilm(core, tips, dew) {
     if (span < 0.002 || r < 0.00035) return
     instance(film, film.count++, mid.lerpVectors(a, b, 0.5), r, 0.5 * span, r, axis.normalize())
   }
-  function spread() {
+  function spread(contacts) {
+    wetting(contacts)
     film.count = 0
     for (const [a, b] of links) {
       const d = a.cap.distanceTo(b.cap)
@@ -65,30 +138,33 @@ function secretionFilm(core, tips, dew) {
       const neck = smooth(0.019, 0.003, d - g.r)
       if (!neck || d < g.r) continue
       point.lerpVectors(g.local, b.cap, (0.91 * g.r) / d)
-      bridge(b.cap, point, neck * b.r * 0.86)
+      bridge(b.cap, point, neck * b.r * (0.69 + 0.45 * g.wet))
     }
     film.instanceMatrix.needsUpdate = true
   }
-  spread()
+  spread([])
   return { film, spread }
 }
 
 function secretion(silk, dew, cells) {
   const material = new T.MeshStandardMaterial({
-    color: cells ? 0xffecaa : 0xffe495,
-    roughness: cells ? 0.24 : 0.39,
-    emissive: cells ? 0x765126 : 0x4a340a,
+    color: cells ? 0xffe8a0 : 0xffedae,
+    roughness: cells ? 0.23 : 0.44,
+    emissive: cells ? 0x724717 : 0x463314,
     map: silk,
     bumpMap: silk,
-    bumpScale: cells ? 0.00034 : 0.0025,
+    bumpScale: cells ? 0.00034 : 0.00075,
   })
   material.onBeforeCompile = (shader) => {
     shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <roughnessmap_fragment>',
+      '#include <normal_fragment_maps>',
       /* glsl */ `
-      #include <roughnessmap_fragment>
+      #include <normal_fragment_maps>
       float film=texture2D(map,vMapUv*vec2(.65,1.3)).g;
-      roughnessFactor=clamp(roughnessFactor+.29*(.53-film),.14,.55);
+      roughnessFactor=clamp(roughnessFactor+.41*(.53-film),.13,.58);
+      float grazingAngle=1.-abs(dot(normal,normalize(vViewPosition)));
+      diffuseColor.rgb *= mix(vec3(.9,.93,.73),vec3(1.27,1.09,1.14),film);
+      totalEmissiveRadiance *= .78+1.65*grazingAngle;
     `
     )
     dew.wet(shader)
@@ -96,10 +172,66 @@ function secretion(silk, dew, cells) {
   return material
 }
 
+// A shallow receptive furrow runs between fleshy margins. Sweep a
+// flattened, twisting cross section along each individual branch, with
+// its two lips flaring and recurling at different rates.
+function branch(start, end, angle, phase, receptive) {
+  const outward = V(cos(angle), sin(angle), 0)
+  const side = V(-outward.y, outward.x, 0)
+  const neck = start
+    .clone()
+    .addScaledVector(outward, 0.24)
+    .addScaledVector(side, 0.085 * sin(phase))
+  neck.z += 0.16 + 0.074 * cos(phase)
+  const shoulder = start
+    .clone()
+    .lerp(end, 0.71)
+    .addScaledVector(side, 0.116 * sin(phase * 2))
+  shoulder.z += 0.092 + 0.16 * sin(phase)
+  const path = new T.CatmullRomCurve3([start, neck, shoulder, end])
+  const radius = V(),
+    orient = new T.Quaternion()
+  const direction = V(),
+    wide = V(),
+    top = V(),
+    center = V()
+  const stalk = surface(24, 16, (u, v) => {
+    if (!u) {
+      path.getPointAt(v, center)
+      path.getTangentAt(v, direction)
+      wide
+        .copy(side)
+        .projectOnPlane(direction)
+        .normalize()
+        .applyAxisAngle(direction, 0.5 * sin(v * 4.6 + phase) * v)
+      top.crossVectors(direction, wide)
+    }
+    const a = TAU * u
+    const crown = smooth(0.18, 0.84, v)
+    const taper = 1 - (0.49 + 0.16 * cos(phase)) * smooth(0.76, 1, v)
+    const half = (0.085 - 0.026 * sin(Math.PI * v) + crown * (0.039 + 0.031 * sin(phase))) * taper
+    const depth = (0.082 - 0.028 * v + 0.012 * cos(8 * v + phase)) * (0.49 + 0.51 * taper)
+    const spread = cos(a)
+    const furrow = (spread * spread - 0.36) * crown * 0.047 * taper
+    const ridge = 0.008 * sin(a * 3 + phase + 0.92 * v)
+    const point = center
+      .clone()
+      .addScaledVector(wide, (half + ridge) * spread)
+      .addScaledVector(top, depth * sin(a) + furrow)
+    if (v === 1 && !u && !receptive) {
+      radius.set(half + 0.003, 0.083 + 0.018 * sin(phase), depth + 0.005)
+      orient.setFromRotationMatrix(new T.Matrix4().makeBasis(wide, direction, top.clone().negate()))
+    }
+    return point
+  })
+  if (receptive) radius.copy(LOBE)
+  return { stalk, radius, orient }
+}
+
 export function stigma(core, rng, second, silk, dew) {
   const material = secretion(silk, dew, false)
   const style = [V(0.12, 0, 0), V(0.06, -0.57, 3), V(-0.39, -0.14, 5.16), V(-0.64, 0.96, 6.76)]
-  const lobes = [tube(style, (u) => 0.142 - 0.056 * u, 22, 10)]
+  const lobes = [tube(style, (u) => 0.132 - 0.054 * u + 0.073 * smooth(0.89, 1, u), 28, 14)]
   const ends = instances(core, material, 12, new T.SphereGeometry(1, 36, 24))
   const fine = random(second ? 36 : 91)
   const active = second ? 492 : 0
@@ -139,20 +271,16 @@ export function stigma(core, rng, second, silk, dew) {
       })
   }
   for (let i = 0; i < 12; i++) {
-    const a = (i / 12) * TAU + (fine() - 0.5) * 0.29
-    const start = style[3],
-      len = 0.67 + rng() * 0.48
+    const a = (i / 12) * TAU + (fine() - 0.5) * 0.32
+    const start = style[3].clone().add(V(0, 0, -0.072 + 0.063 * sin(3 * a))),
+      len = 0.57 + rng() * 0.67
     const end = i
       ? V(-0.64 + len * cos(a), 0.96 + len * sin(a) - 0.13 * cos(3 * a), 6.92 + 0.67 * rng())
       : STIGMA.clone().sub(STIGMA_OFFSET)
-    const arc = a + (fine() - 0.5) * 0.77
-    const middle = start.clone().add(V(0.41 * cos(arc), 0.35 * sin(arc), 0.31 + fine() * 0.31))
-    const stalk = tube([start, middle, end], (u) => 0.058 + 0.026 * sin(u * Math.PI), 21, 12)
-    lobes.push(stalk)
     const receptive = !i && second
-    const radius = receptive ? LOBE : V(0.072, 0.1, 0.073)
-    const orient = new T.Quaternion()
-    if (!receptive) orient.setFromUnitVectors(V(0, 1, 0), V(cos(a), sin(a), 0))
+    const phase = TAU * fine() + 0.53 * fine()
+    const { stalk, radius, orient } = branch(start, end, a, phase, receptive)
+    lobes.push(stalk)
     instance(ends, i, end, radius.x, radius.y, radius.z, orient)
     // Each papilla grows from its own spot on the ellipsoid along its
     // inverse-transpose normal. The slightly buried base stays continuous.
@@ -169,8 +297,10 @@ export function stigma(core, rng, second, silk, dew) {
     }
     const { position, normal } = stalk.attributes
     for (let j = 0; j < 48; j++) {
-      const ix = (10 + Math.floor(j / 6)) * 13 + 2 * (j % 6)
+      // Follow the upper groove with a sparse, uneven transition from
+      // the style to the dense papillae at its tip.
       const t = fine()
+      const ix = (6 + Math.floor(17 * Math.sqrt((j + t) / 48))) * 17 + 1 + ((5 * j) % 7)
       const interp = (attr) =>
         V()
           .fromBufferAttribute(attr, ix)
@@ -179,7 +309,7 @@ export function stigma(core, rng, second, silk, dew) {
     }
   }
   hairs.count = k
-  combine(core, lobes, material)
+  combine(core, lobes, material).name = 'Stigmatic branches'
   const film = second && secretionFilm(core, tips, dew)
   const axis = V(),
     point = V(),
@@ -191,13 +321,17 @@ export function stigma(core, rng, second, silk, dew) {
     const v = f.visitor
     const inverse = v && f.q.clone().invert()
     for (const g of f.pollen) {
-      if (g.place === 'stigma') contacts.push({ local: g.local, r: g.radius / f.scale })
+      if (g.place === 'stigma') {
+        const elapsed = f.age + flowers[1].lag - g.deposited / FPS
+        const wet = smooth(0, 1.22 + 0.61 * g.tack, elapsed)
+        contacts.push({ local: g.local, r: g.radius / f.scale, wet, patch: g.patch })
+      }
       if (v && g.place === 'coat') {
         const local = onMoth(v, g.local)
           .sub(f.pos)
           .applyQuaternion(inverse)
           .divideScalar(f.scale * f.core)
-        if (local.distanceToSquared(STIGMA) < 0.13) contacts.push({ local, r: g.radius / f.scale })
+        if (local.distanceToSquared(STIGMA) < 0.13) contacts.push({ local, r: g.radius / f.scale, wet: 0 })
       }
     }
     if (!contacts.length && !touched) return
@@ -226,7 +360,7 @@ export function stigma(core, rng, second, silk, dew) {
       instance(hairs, i, point, b.r, h, b.r, axis)
       hairs.instanceMatrix.needsUpdate = true
     }
-    film.spread()
+    film.spread(contacts)
   }
   return { hairs, press, film: film?.film }
 }

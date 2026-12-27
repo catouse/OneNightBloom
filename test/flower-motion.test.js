@@ -1,14 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Scene, Texture } from 'three'
-import { FPS, Night, V, sample, tick } from '../src/simulation.js'
+import { Raycaster, Scene, Texture } from 'three'
+import { FPS, Night, V, inFlower, onMoth, sample, tick } from '../src/simulation.js'
 import { ROWS, COLS, sections, trace, fold, vertex, neckLift } from '../src/petals.js'
 import { createFlower } from '../src/flower.js'
 import { bladePose, leafPhase, receiver } from '../src/blade.js'
 import { dewPass } from '../src/droplets.js'
 import { courtyard } from '../src/courtyard.js'
 import { framing } from '../src/camera.js'
-import { ribs } from '../src/tissue.js'
+import { cuticle, ribs } from '../src/tissue.js'
 
 test('each blade carries its own vessels and moisture as slack is taken up and restored on rewind', () => {
   const n = new Night()
@@ -43,6 +43,54 @@ test('each blade carries its own vessels and moisture as slack is taken up and r
     opening = stretch(32)
   assert.ok(opening > bud && stretch(64) > opening)
   assert.equal(stretch(32), opening)
+})
+
+test('each cuticle keeps distinct wet patches and dry margins in blade coordinates', () => {
+  const blades = new Night().world.blooms[0].petals.slice(15, 19)
+  const { data, width, height } = cuticle(blades).image
+  const area = width * height
+  for (const [index, blade] of blades.entries()) {
+    const layer = data.subarray(index * area, (index + 1) * area)
+    assert.deepEqual(layer, cuticle([blade]).image.data)
+    if (index) assert.notDeepEqual(layer, data.subarray(0, area))
+    assert.ok(layer.some((v) => v >= 220))
+    assert.ok(layer.some((v, k) => v < 90 && Math.abs((k % width) / width - 0.5) > 0.36))
+    assert.ok(layer.subarray(0, width).every((v) => v === 128))
+  }
+})
+
+test('the stationary opening shot meters the front folds before settling on the anthers', () => {
+  const night = new Night()
+  const silk = new Texture()
+  const flower = createFlower(new Scene(), { silk, pollen: silk }, false, night.seed, { reserve() {}, put() {} })
+  function frame(t) {
+    const w = night.seek(Math.round(t * FPS))
+    const p = sample(w)
+    flower.update(p.flowers[0])
+    flower.group.updateMatrixWorld()
+    const shot = framing('first', p, w, 16 / 9, null, null, 0, [flower])
+    const eye = V().setFromSphericalCoords(1, Math.PI / 2 - shot.pitch, shot.yaw)
+    if (t <= 38) {
+      const ray = new Raycaster(shot.center.clone().addScaledVector(eye, shot.distance), eye.negate())
+      const [front] = ray.intersectObject(flower.petals.model)
+      assert.ok(Math.abs(front.distance - shot.distance - shot.focusOffset) < 1.25)
+    } else if (t >= 45) {
+      const offset = shot.center.clone().sub(p.flowers[0].anther).dot(eye)
+      assert.ok(Math.abs(shot.focusOffset - offset) < 0.35)
+    }
+    return shot
+  }
+  const start = frame(28)
+  const fold = frame(33)
+  let previous = frame(38)
+  for (let t = 38.5; t <= 45; t += 0.5) {
+    const next = frame(t)
+    assert.deepEqual(next.center, start.center)
+    assert.ok(Math.abs(next.focusOffset - previous.focusOffset) < 0.55)
+    previous = next
+  }
+  assert.ok(frame(58).distance - start.distance <= 6.61)
+  assert.deepEqual(frame(33), fold)
 })
 
 test('neighbouring whorls exchange coloured light as they open and restore it on rewind', () => {
@@ -261,6 +309,63 @@ test('opening carries each anther and its dust with the growing filament and rep
   assert.ok(bud.offset.distanceTo(open.offset) < 1e-6)
   assert.deepEqual(bud.donor, open.donor)
   assert.deepEqual(read(40), mid)
+})
+
+test('each pollen sac has a rolling wall that splits in the middle and follows its own filament', () => {
+  const n = new Night(),
+    silk = new Texture()
+  const flower = createFlower(new Scene(), { silk, pollen: silk }, false, n.seed, { reserve() {}, put() {} })
+  const covers = flower.core.children.filter((m) => m.name === 'Anther valves')
+  const sacs = flower.core.getObjectByName('Pollen sacs')
+  assert.equal(
+    covers.reduce((sum, c) => sum + c.count, 0),
+    sacs.count
+  )
+  function read(t) {
+    flower.update(sample(n.seek(t * FPS)).flowers[0])
+    return covers.map((cover) => {
+      for (let i = 0; i < cover.count; i++) {
+        const here = V().fromArray(cover.instanceMatrix.array, i * 16 + 12)
+        assert.ok(flower.tips.some((tip) => tip.distanceToSquared(here) < 1e-10))
+      }
+      // Measure the width of the exposed front face, independent of
+      // the world-space tilt and size of each individual anther.
+      const pos = cover.geometry.attributes.position
+      const reach = (row) => Math.max(...Array.from({ length: 8 }, (_, j) => pos.getX(row * 8 + j)))
+      const rows = pos.count / (4 * 8) - 1
+      return { middle: reach(rows / 2), end: reach(rows / 6) }
+    })
+  }
+  const bud = read(23),
+    split = read(45),
+    dry = read(67)
+  assert.ok(bud.every((a) => a.middle > 0.99))
+  assert.ok(split[0].middle < split[1].middle && split[1].middle < split[2].middle)
+  assert.ok(split[1].middle < 2 * split[1].end)
+  assert.ok(dry.every((a) => a.middle < 0.53))
+  assert.deepEqual(read(45), split)
+})
+
+test('a picked grain leaves its own impression at the donor, including after a second transfer', () => {
+  const n = new Night()
+  for (let step = 74 * FPS; step <= 81 * FPS; step++) {
+    const w = n.seek(step)
+    for (const g of w.pollen)
+      if (g.picked === step) {
+        const p = sample(w)
+        assert.ok(inFlower(p.flowers[0], g.imprint).distanceTo(onMoth(p.moth, g.local)) < 1e-7)
+      }
+  }
+  const marks = () =>
+    n
+      .seek(116 * FPS)
+      .pollen.filter((g) => g.imprint)
+      .map((g) => [g.id, g.imprint.clone()])
+  const sites = marks()
+  assert.equal(sites.length, n.world.pollen.filter((g) => g.picked !== null).length)
+  assert.ok(sites.some(([id]) => n.world.pollen[id - 1].deposited !== null))
+  assert.ok(n.seek(74 * FPS).pollen.every((g) => !g.imprint))
+  assert.deepEqual(marks(), sites)
 })
 
 test('the neck joins just the travelling drops and the meniscus follows the surface through impact', () => {
