@@ -175,31 +175,61 @@ function weather(wall, bodyCount) {
   return wall
 }
 
-function wax(relief = null) {
+function wax(holds, relief = null) {
   const material = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.49 })
   material.bumpMap = relief
   material.bumpScale = 0.61
   material.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader.replace(
-      '#include <morphtarget_vertex>',
-      /* glsl */ `
+    shader.uniforms.holds = { value: holds }
+    shader.vertexShader =
+      'varying vec3 vWall; flat varying int vSlot;\n' +
+      shader.vertexShader.replace(
+        '#include <morphtarget_vertex>',
+        /* glsl */ `
       #include <morphtarget_vertex>
+      vWall=transformed;
+      vSlot=0;
+      #ifdef USE_INSTANCING
+        vSlot=gl_InstanceID+1;
+      #endif
       float wear = smoothstep(.015,.18,length(transformed-position));
       vColor.rgb *= 1.-wear*vec3(.33,.49,.38);
     `
-    )
-    shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <opaque_fragment>',
-      /* glsl */ `
+      )
+    shader.fragmentShader =
+      'uniform sampler2D holds; varying vec3 vWall; flat varying int vSlot;\n' +
+      shader.fragmentShader
+        .replace(
+          '#include <roughnessmap_fragment>',
+          /* glsl */ `
+      #include <roughnessmap_fragment>
+      // The shaft occludes diffuse light at the seat. A much smaller
+      // meniscus glints where its oil touches the spines.
+      float shadow=0.,wet=0.;
+      vec3 face=normalize(vWall);
+      for (int i=0;i<4;i++) {
+        vec4 site=texelFetch(holds,ivec2(i,vSlot),0);
+        float rim=dot(site.xyz,face);
+        shadow=max(shadow,site.w*smoothstep(.964,.999,rim));
+        wet=max(wet,site.w*smoothstep(.984,.998,rim));
+      }
+      roughnessFactor=mix(roughnessFactor,.19,wet);
+      diffuseColor.rgb*=1.-shadow*vec3(.39,.5,.61);
+    `
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          /* glsl */ `
       float grazing=1.-max(0.,dot(normal,normalize(vViewPosition)));
       outgoingLight+=diffuseColor.rgb*vec3(.24,.21,.085)*(.71+grazing*grazing);
+      outgoingLight+=wet*(.76*reflectedLight.directSpecular+vec3(.112,.063,.012)*grazing);
       #ifdef USE_BUMPMAP
         float cell=texture2D(bumpMap,vBumpMapUv).r;
         outgoingLight*=1.+(cell-.5)*vec3(.24,.34,.52);
       #endif
       #include <opaque_fragment>
     `
-    )
+        )
   }
   return material
 }
@@ -217,11 +247,12 @@ export function exine(parent, count, seed) {
   const far = shell()
   const bodyCount = far.attributes.position.count
   const weathering = colors.map(() => [0.16 + 0.84 * Math.sqrt(rng()), rng(), 0.12 + 0.86 * rng()])
-  const others = instances(parent, wax(relief), count - 1, far, false)
+  const holds = new T.DataTexture(new Float32Array(count * 16), 4, count, T.RGBAFormat, T.FloatType)
+  const others = instances(parent, wax(holds, relief), count - 1, far, false)
   others.frustumCulled = false
   const grain = new T.Group()
   parent.add(grain)
-  const material = wax()
+  const material = wax(holds)
   // Both shells share the same spine roots. The neighbours use four-sided
   // tips and one instanced draw, so their profiles survive a rack focus.
   const high = [shell(relief)],
@@ -232,6 +263,24 @@ export function exine(parent, count, seed) {
     coarse = spine(false)
   const transform = new T.Matrix4()
   const q = new T.Quaternion()
+  // Row zero is the tracked grain. Neighbours occupy their current draw
+  // slots. Rotate the guard tips back into each spinning grain's own frame.
+  const contactAxis = V()
+  function touch(slot, grip, pose, center, radius) {
+    const data = holds.image.data
+    if (!slot) {
+      data.fill(0)
+      holds.needsUpdate = true
+    }
+    if (!grip?.load) return
+    q.copy(pose).invert()
+    for (const [i, site] of grip.sites.entries()) {
+      const j = slot * 16 + 4 * i
+      const gap = contactAxis.subVectors(site, center).length() / radius
+      contactAxis.normalize().applyQuaternion(q).toArray(data, j)
+      data[j + 3] = smooth(0.36, 1, grip.load) * smooth(1.28, 1.02, gap)
+    }
+  }
   for (let i = 0; i < 175; i++) {
     const y = (i + 0.15 + 0.7 * rng()) / 87.5 - 1,
       r = sqrt(1 - y * y)
@@ -271,5 +320,5 @@ export function exine(parent, count, seed) {
     others.geometry = near ? nearby : far
     return near
   }
-  return { grain, others, material, colors, detail, select }
+  return { grain, others, material, colors, detail, select, touch }
 }

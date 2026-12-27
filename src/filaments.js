@@ -8,6 +8,7 @@ import {
   COAT,
   V,
   TAU,
+  mix,
   smooth,
   random,
   flowers,
@@ -48,12 +49,79 @@ function threads(ivory) {
         float rib = (.13*sin(a*7.)+.065*cos(a*13.))*(1.-smoothstep(.01,.069,fwidth(strandUV.y)));
         float through = 1.-abs(dot(normal, normalize(vViewPosition)));
         outgoingLight += scatter * diffuseColor.rgb * (.052+.133*through);
-        outgoingLight *= 1.+rib;
+        // The tightly packed, ochre bases share a narrow pool of skylight.
+        outgoingLight *= (1.+rib)*mix(vec3(.32,.23,.15),vec3(1.),smoothstep(.012,.56,strandUV.x));
         #include <opaque_fragment>
       `
         )
   }
   return material
+}
+
+// Inner faces in cylindrical coordinates. A strand can slide along its own
+// side of the throat even when a blade opposite it is still folded shut.
+// Minimise a smooth distance in height and azimuth around each sample.
+export function throat(petals, cols, xyz) {
+  const sectors = 16,
+    levels = 32
+  const limits = new Float32Array(sectors * levels)
+  const samples = []
+  for (const blade of petals) {
+    if (blade.j < 2) continue
+    for (const { k } of blade.skin) for (let x = 0; x <= cols; x += 2) samples.push(3 * (k + x))
+  }
+  function measure(scale) {
+    limits.fill(7)
+    for (let j = 0; j < samples.length; j++) {
+      const k = samples[j]
+      const z = (xyz[k + 2] * 4) / scale
+      if (z < -2 || z > levels + 2) continue
+      const x = xyz[k],
+        y = xyz[k + 1]
+      const r = Math.sqrt(x * x + y * y) / scale
+      if (r > 6) continue
+      const a = (Math.atan2(y, x) / TAU + 1) * sectors
+      for (let i = (a | 0) - 1; i <= (a | 0) + 2; i++) {
+        const base = (i % sectors) * levels
+        const radial = r * (1 + 0.054 * (i - a) ** 2)
+        for (let l = Math.max(0, (z | 0) - 3); l <= Math.min(levels - 1, (z | 0) + 4); l++) {
+          const d = radial + 0.064 * (l - z) ** 2
+          if (d < limits[base + l]) limits[base + l] = d
+        }
+      }
+    }
+  }
+  function radius(p) {
+    const a = (Math.atan2(p.y, p.x) / TAU + 1) * sectors
+    const z = Math.min(levels - 1.001, Math.max(0, p.z * 4))
+    const i = ((a | 0) % sectors) * levels + (z | 0),
+      j = (i + levels) % limits.length
+    const v = z - (z | 0)
+    return mix(mix(limits[i], limits[i + 1], v), mix(limits[j], limits[j + 1], v), a - (a | 0))
+  }
+  return { measure, radius }
+}
+
+// A compliant band ahead of the wall distributes a hard contact over
+// several cross sections. The free end spends some of its length sliding up.
+function contact(d) {
+  return d < -0.18 ? 0 : d > 0.18 ? d : (d + 0.18) ** 2 / 0.72
+}
+
+function yieldToWall(p, wall, clearance, glide) {
+  const r = Math.sqrt(p.x * p.x + p.y * p.y)
+  if (r < 0.001) return 0
+  let hit = contact(r + clearance - wall.radius(p))
+  if (hit && glide) {
+    p.z += glide * hit
+    hit = contact(r + clearance - wall.radius(p))
+  }
+  if (hit) {
+    const take = Math.min(0.9, hit / r)
+    p.x *= 1 - take
+    p.y *= 1 - take
+  }
+  return hit
 }
 
 // Find six reachable, distinct anthers in the fully open, unloaded flower.
@@ -184,6 +252,7 @@ export function filamentBed(core, rng, second, pollen, ivory) {
   }
   const count = second ? 106 : 145
   const segments = second ? 12 : 17
+  const girths = new Float32Array(count * (segments + 1))
   const strands = [],
     filaments = [],
     tips = []
@@ -217,22 +286,28 @@ export function filamentBed(core, rng, second, pollen, ivory) {
     const tilt = 0.16 + 0.64 * rng() + sag * 0.24
     const tip = i ? V(r * cos(a), r * sin(a) - tilt, h + 0.38 * sin(a)) : ANTHER.clone().sub(ANTHER_OFFSET)
     if (ledge[i - 1]) tip.copy(ledge[i - 1])
-    const root = V(0.8 * cos(angle), 0.78 * sin(angle), 0.08)
+    const pocket = angle + 0.09 * sin(8 * angle + 0.57) + 0.021 * cos(3 * angle)
+    const seat = 0.35 + 0.135 * (i / count) + 0.034 * sin(7 * a)
+    const root = V(seat * cos(pocket), seat * sin(pocket), 0.13 + 0.064 * cos(8 * angle))
     const mid = root
       .clone()
-      .lerp(tip, 0.42)
-      .add(V(0.11 * cos(a) - lean * sin(a), -sag + lean * cos(a), 0.46 + 0.14 * sin(4 * a)))
+      .lerp(tip, 0.12)
+      .add(V(-0.34 * lean * sin(a), -0.125 * sag + 0.34 * lean * cos(a), 1.28 + 0.21 * sin(4 * a)))
     const shoulder = root
       .clone()
-      .lerp(tip, 0.79)
-      .add(V(0.16 * cos(a) - lean * 0.68 * sin(a), -sag * 0.82 + lean * 0.67 * cos(a), 0.09 + 0.21 * branch()))
+      .lerp(tip, 0.58)
+      .add(V(0.14 * cos(a) - lean * 0.61 * sin(a), -sag * 0.43 + lean * 0.61 * cos(a), 0.83 + 0.39 * branch()))
     const girth = 0.018 + 0.018 * rng()
     const curve = new T.CubicBezierCurve3(root, mid, shoulder, tip)
     const strand = tube(
       curve.getPoints(7),
-      (u) =>
-        girth *
-        (1.38 - 0.82 * u + 0.24 * smooth(0.84, 1, u) + 0.086 * sin(u * 10 + a * 6) + 0.038 * cos(23 * u + lean)),
+      (u) => {
+        const r =
+          girth *
+          (1.38 - 0.82 * u + 0.24 * smooth(0.84, 1, u) + 0.086 * sin(u * 10 + a * 6) + 0.038 * cos(23 * u + lean))
+        girths[i * (segments + 1) + Math.round(u * segments)] = r
+        return r
+      },
       segments,
       5
     )
@@ -253,7 +328,8 @@ export function filamentBed(core, rng, second, pollen, ivory) {
       bow: V(-0.43 * lean, 0.22 + 0.27 * sag, -0.37 * branch()),
       delay: 4.2 * sin(a * 4) + 4 * (branch() - 0.5),
       tangent: strand.tangents,
-      length: strand.parameters.path.getLength(),
+      spine: strand.parameters.path.getSpacedPoints(segments),
+      glide: 0.46 + 0.29 * sag,
       closed: -1,
     })
     const direction = i ? V(-sin(a + lean), cos(a + lean), (rng() - 0.5) * 1.9).normalize() : lip.axis
@@ -268,7 +344,7 @@ export function filamentBed(core, rng, second, pollen, ivory) {
     )
     const length = i ? 0.13 + 0.135 * rng() : lip.length
     const radius = i ? 0.061 + 0.038 * rng() : lip.radius
-    Object.assign(strands[i], { axis: direction, r: radius, h: length, load: 0 })
+    Object.assign(strands[i], { axis: direction, q, r: radius, h: length, load: 0 })
     const tint = color(0xffbd79).lerp(color(0xffffee), rng())
     instance(anthers, i, tip, radius, length, radius, q, tint)
     tips.push(tip)
@@ -293,8 +369,7 @@ export function filamentBed(core, rng, second, pollen, ivory) {
   stem.name = 'Filaments'
   const geometry = stem.geometry
   const { position, normal } = geometry.attributes
-  const rest = position.array.slice(),
-    normals = normal.array.slice()
+  const normals = normal.array.slice()
   geometry.boundingSphere = new T.Sphere(V(0, 0, 3), 6)
   const shift = V(),
     offset = V(),
@@ -302,21 +377,23 @@ export function filamentBed(core, rng, second, pollen, ivory) {
     n = V()
   const restDust = dust.instanceMatrix.array.slice()
   const pollenStart = second ? 0 : 1
+  const spine = Array.from({ length: segments + 1 }, () => V())
+  const tiltSac = new T.Quaternion(),
+    turn = new T.Quaternion()
   const weights = Array.from({ length: segments + 1 }, (_, j) => {
     const u = j / segments
     return {
       bend: 0.5 * u * u * (3 - u),
       arc: sin(Math.PI * u),
-      slope: 1.5 * u * (2 - u),
-      bow: Math.PI * cos(Math.PI * u),
+      gap: 0.076 + 0.062 * smooth(0.7, 1, u),
     }
   })
   for (const attr of [position, normal, anthers.instanceMatrix, dust.instanceMatrix])
     attr.setUsage(T.DynamicDrawUsage)
 
-  // Keep the root fixed, rotate the cross sections with the tangent and
-  // carry the anther and its grains by the exact displacement of the tip.
-  function unfurl(f) {
+  // Walk the deformed spine before rotating the cross sections. Neither
+  // the bend nor the anther's orientation depends on the previous frame.
+  function unfurl(f, wall, changed) {
     countNear.value = 0
     if (powder) {
       powderMarks(f.pollen)
@@ -341,38 +418,63 @@ export function filamentBed(core, rng, second, pollen, ivory) {
       const s = strands[i]
       const closed = 1 - smooth(24 + s.delay, 55 + s.delay, f.age)
       const load = s.hold ? f.canopy.feet[s.hold.index].load : 0
-      if (s.closed === closed && load === s.load) continue
+      const steady = s.closed === closed && load === s.load
+      if (!changed && steady) continue
       s.load = load
       s.closed = closed
-      moved = true
       shift.copy(s.folded).multiplyScalar(closed)
       if (s.hold) shift.addScaledVector(s.hold.bend, load)
       const tip = tips[i].copy(s.rest).add(shift)
-      if (s.hold) s.hold.point.copy(tip).add(s.hold.offset)
-      tip.toArray(anthers.instanceMatrix.array, 16 * i + 12)
+      const freeHeight = tip.z
+      const pressure = i ? yieldToWall(tip, wall, 0.1 + s.h, s.glide) : 0
+      shift.subVectors(tip, s.rest)
+      let touching = pressure > 0 || tip.z !== freeHeight
+      for (let j = 0; j < segments; j++) {
+        const w = weights[j]
+        const p = spine[j]
+          .copy(s.spine[j])
+          .addScaledVector(shift, w.bend)
+          .addScaledVector(s.bow, w.arc * closed)
+        if (j && yieldToWall(p, wall, w.gap, 0)) touching = true
+      }
+      // Petals still flutter after a filament has cleared the throat.
+      // Update its mesh once on release, then leave the free strand alone.
+      if (steady && !touching && !s.touching) continue
+      s.touching = touching
+      moved = true
+      tiltSac.identity()
+      if (pressure) {
+        tangent.set(-tip.y, tip.x, 0).normalize()
+        tiltSac.setFromAxisAngle(tangent, (-0.72 * pressure) / (0.4 + pressure))
+      }
+      if (s.hold) {
+        tiltSac.premultiply(turn.setFromAxisAngle(s.tangent[segments], 0.29 * load))
+        s.hold.point.copy(s.hold.offset).applyQuaternion(tiltSac).add(tip)
+      }
+      instance(anthers, i, tip, s.r, s.h, s.r, turn.multiplyQuaternions(tiltSac, s.q))
       if (i >= pollenStart) {
         const start = (i - pollenStart) * dustCount
         for (let j = start; j < start + dustCount; j++) {
           const k = j * 16 + 12
-          offset.fromArray(restDust, k).add(shift).toArray(dust.instanceMatrix.array, k)
+          offset
+            .fromArray(restDust, k)
+            .sub(s.rest)
+            .applyQuaternion(tiltSac)
+            .add(tip)
+            .toArray(dust.instanceMatrix.array, k)
         }
       }
+      spine[segments].copy(tip)
       for (let j = 0; j <= segments; j++) {
-        const w = weights[j]
-        offset
-          .copy(shift)
-          .multiplyScalar(w.bend)
-          .addScaledVector(s.bow, w.arc * closed)
-        tangent
-          .copy(s.tangent[j])
-          .addScaledVector(shift, w.slope / s.length)
-          .addScaledVector(s.bow, (w.bow * closed) / s.length)
-          .normalize()
+        tangent.subVectors(spine[Math.min(segments, j + 1)], spine[Math.max(0, j - 1)]).normalize()
+        turn.setFromUnitVectors(s.tangent[j], tangent)
         const row = (i * (segments + 1) + j) * 6
         for (let k = row; k < row + 6; k++) {
           const ix = k * 3
-          position.setXYZ(k, rest[ix] + offset.x, rest[ix + 1] + offset.y, rest[ix + 2] + offset.z)
-          n.fromArray(normals, ix).projectOnPlane(tangent).normalize().toArray(normal.array, ix)
+          n.fromArray(normals, ix).applyQuaternion(turn).toArray(normal.array, ix)
+          n.multiplyScalar(girths[row / 6])
+            .add(spine[j])
+            .toArray(position.array, ix)
         }
       }
     }

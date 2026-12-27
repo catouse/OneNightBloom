@@ -481,6 +481,92 @@ function visit() {
   return { at, flowers, moth, night }
 }
 
+test('loaded guard tips read as tapered supports at the two contacts and recover on rewind', () => {
+  const { night, at, moth } = visit()
+  const mesh = moth.group.getObjectByName('Guard hairs')
+  const { position, fibre } = mesh.geometry.attributes
+  const dry = fibre.array.slice()
+  const viewer = camera(1280, 720)
+  for (const [t, carried] of [
+    [75.6, 10],
+    [104.8, 21],
+  ]) {
+    const p = at(t)
+    viewer.update(p, night.world, 0)
+    viewer.camera.updateMatrixWorld()
+    mesh.updateWorldMatrix(true, false)
+    const screen = (i) =>
+      V()
+        .fromBufferAttribute(position, i)
+        .applyMatrix4(mesh.matrixWorld)
+        .project(viewer.camera)
+        .multiply(V(640, 360, 0))
+    const spans = []
+    for (let k = 0; k < fibre.count; k += shaftVertices) {
+      const end = k + shaftVertices - 1
+      if (fibre.getZ(end) !== 1) continue
+      const r = end - 5
+      assert.equal(fibre.getY(end), 0)
+      assert.ok(fibre.getY(r) < fibre.getY(r - 4) && fibre.getY(r) > dry[r * 3 + 1])
+      spans.push(Math.max(screen(r).distanceTo(screen(r + 2)), screen(r + 1).distanceTo(screen(r + 3))))
+    }
+    assert.equal(spans.length, carried * 4)
+    assert.ok(spans.filter((w) => w >= 1).length >= spans.length * (t > 100 ? 0.9 : 0.75))
+    const shot = framing('pollen', p, night.world, 16 / 9)
+    const axis = V().setFromSphericalCoords(1, Math.PI / 2 - shot.pitch, shot.yaw)
+    assert.ok(axis.dot(p.grips[0].stem.clone().normalize().applyQuaternion(p.moth.q)) < 0.91)
+  }
+  at(72)
+  assert.deepEqual(fibre.array, dry)
+})
+
+test('a recovering guard clears the deposited grain after a gust during pickup, even between ticks', () => {
+  const { night, moth } = visit()
+  const hairs = moth.group.getObjectByName('Guard hairs')
+  const ray = new T.Raycaster()
+  night.seek(76 * FPS)
+  night.act('wind')
+  const deposited = night.seek(110 * FPS).pollen[0].deposited
+  assert.ok(deposited)
+  for (let step = deposited; step <= deposited + 0.55 * FPS; step += 0.5) {
+    const w = night.seek(Math.floor(step))
+    const p = sample(w, step / FPS)
+    moth.update(p, w)
+    hairs.updateWorldMatrix(true, false)
+    const shot = framing('pollen', p, w, 16 / 9)
+    const toward = V().setFromSphericalCoords(1, Math.PI / 2 - shot.pitch, shot.yaw)
+    ray.set(shot.center.clone().addScaledVector(toward, shot.distance), toward.negate())
+    ray.far = shot.distance - 0.91 * w.pollen[0].radius
+    assert.equal(ray.intersectObject(hairs, false).length, 0, 'blocked at ' + step)
+  }
+})
+
+test('the four contact shadows follow the actual tips across selection and fade at handoff', () => {
+  const { night, at } = visit()
+  const scene = new T.Scene()
+  const draw = createPollen(scene, night.seed)
+  const [others, marked] = scene.children[0].children
+  const shader = { uniforms: {}, vertexShader: '', fragmentShader: '' }
+  marked.children[0].material.onBeforeCompile(shader)
+  const data = shader.uniforms.holds.value.image.data
+  const p = at(104.8)
+  draw(p, night.world, 0)
+  const anchor = data.slice(0, 16)
+  assert.equal(p.grips[0].sites.length, 4)
+  for (const [i, site] of p.grips[0].sites.entries()) {
+    const touch = marked.localToWorld(V().fromArray(data, 4 * i))
+    assert.ok(touch.distanceTo(site) < 1e-6)
+    assert.equal(data[4 * i + 3], 1)
+  }
+  draw(p, night.world, 1)
+  const j = 16 * (1 + others.userData.grainIndices.indexOf(0))
+  assert.deepEqual(data.slice(j, j + 16), anchor)
+  draw(at(106), night.world, 0)
+  assert.ok(data.slice(0, 16).every((x) => !x))
+  draw(at(104.8), night.world, 0)
+  assert.deepEqual(data.slice(0, 16), anchor)
+})
+
 test('tapered undercoat interleaves with guard hairs and the stigma has flared, unequal cells', () => {
   const { moth, flowers } = visit()
   const { fibre } = moth.group.getObjectByName('Guard hairs').geometry.attributes

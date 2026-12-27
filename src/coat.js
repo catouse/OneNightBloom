@@ -8,6 +8,7 @@ import {
   FPS,
   GRAINS,
   inFlower,
+  onMoth,
   smooth,
   random,
 } from './anatomy.js'
@@ -21,6 +22,9 @@ const organs = [ANTHER.clone().sub(ANTHER_OFFSET), STIGMA.clone().sub(STIGMA_OFF
 const lengths = [0, 0.137, 0.275, 0.49, 0.605, 0.672, 0.728, 0.78, 0.865, 0.94, 1]
 export const shaftVertices = (lengths.length - 1) * 4 + 2
 const weights = lengths.map((t) => t ** 1.43)
+// A wet guard sweeps neighbouring fibrils into a narrower bundle. The
+// last section is coated too, but the two true tips must still meet the wall.
+const sheaths = lengths.map((t) => (t === 1 ? 0 : (1 - t ** 1.86) ** -0.63 - 1))
 
 // Bind to real guard hairs on opposite sides of the pickup spot. Sorting
 // by contact time makes the same follicles carry a grain after a seek.
@@ -62,22 +66,23 @@ function follicles(hairs) {
 function silkLight(shader, sensor) {
   shader.uniforms.sensor = { value: sensor }
   shader.vertexShader =
-    'uniform vec2 sensor; attribute vec2 fibre; varying float vFine, vCoverage;\n' +
+    'uniform vec2 sensor; attribute vec3 fibre; varying float vFine, vCoverage, vGrip;\n' +
     shader.vertexShader.replace(
       '#include <project_vertex>',
       /* glsl */ `
       #include <project_vertex>
       vFine=fibre.x;
+      vGrip=fibre.z;
       // Integrate tips below the pixel pitch over a narrow footprint.
       // Only expand their image on the sensor. Contact and shadow
       // geometry continue to use the true taper.
       float pixel=2.*abs(mvPosition.z)/max(1.,sensor.y*projectionMatrix[1][1]);
       float halfWidth=fibre.y/max(1.e-8,pixel);
       float closeUp=1.-smoothstep(1.9,4.3,-mvPosition.z);
-      float pad=closeUp*max(0.,.72-halfWidth);
+      float pad=closeUp*max(0.,.72+.46*vGrip-halfWidth);
       if(fibre.y>0.)gl_Position.xy+=pixel*pad*normalize(transformedNormal).xy*
         vec2(projectionMatrix[0][0],projectionMatrix[1][1]);
-      vCoverage=1.-pad*1.24;
+      vCoverage=mix(1.-pad*1.24, max(.71,1.-pad*.45),vGrip);
     `
     )
   const direct = T.ShaderChunk.lights_fragment_begin.replaceAll(
@@ -90,16 +95,25 @@ function silkLight(shader, sensor) {
     RE_Direct( directLight,`
   )
   shader.fragmentShader =
-    'varying float vFine, vCoverage;\n' +
-    shader.fragmentShader.replace('#include <lights_fragment_begin>', 'vec3 glow=vec3(0.);\n' + direct).replace(
-      '#include <opaque_fragment>',
-      /* glsl */ `
+    'varying float vFine, vCoverage, vGrip;\n' +
+    shader.fragmentShader
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor=mix(roughnessFactor,.258,vGrip*vGrip);`
+      )
+      .replace('#include <lights_fragment_begin>', 'vec3 glow=vec3(0.);\n' + direct)
+      .replace(
+        '#include <opaque_fragment>',
+        /* glsl */ `
       float edge=1.-abs(dot(normal,normalize(vViewPosition)));
-      outgoingLight+=glow*sqrt(diffuseColor.rgb)*vFine*(.4+.6*edge);
+      outgoingLight*=1.-vec3(.16,.26,.4)*vGrip;
+      outgoingLight+=glow*sqrt(diffuseColor.rgb)*vFine*(.4+.6*edge+.68*vGrip);
+      outgoingLight+=vGrip*vec3(1.,.77,.41)*(.023+.046*edge+reflectedLight.directSpecular);
       diffuseColor.a*=vCoverage;
       #include <opaque_fragment>
     `
-    )
+      )
 }
 
 // Only the ventral patch needs flexible shafts. The root never moves on the
@@ -109,7 +123,7 @@ export function coat(parent, hairs, material) {
   const rest = new Float32Array(hairs.length * shaftVertices * 3)
   const normals = new Float32Array(rest.length)
   const colors = new Float32Array(rest.length)
-  const fibre = new T.BufferAttribute(new Float32Array((rest.length / 3) * 2), 2)
+  const fibre = new T.BufferAttribute(new Float32Array(rest.length), 3).setUsage(T.DynamicDrawUsage)
   const indices = []
   const rng = random(517)
   const point = V(),
@@ -191,6 +205,7 @@ export function coat(parent, hairs, material) {
   const tint = new T.BufferAttribute(colors.slice(), 3).setUsage(T.DynamicDrawUsage)
   geometry.setAttribute('color', tint)
   geometry.setAttribute('fibre', fibre)
+  const widths = fibre.array.slice()
   geometry.computeBoundingSphere()
   geometry.boundingSphere.radius += 0.16
   const shaft = material.clone()
@@ -225,6 +240,17 @@ export function coat(parent, hairs, material) {
   const curve = lengths.map(() => V())
   const baseLine = lengths.map(() => V())
   const last = lengths.length - 1
+  // The same taper feeds the real contact shadow and the sensor footprint.
+  function wet(h, load) {
+    const base = h * shaftVertices
+    if (fibre.getZ(base + shaftVertices - 1) === load) return
+    for (let k = 4; k < shaftVertices; k++) {
+      const j = k >> 2
+      fibre.setY(base + k, widths[3 * (base + k) + 1] * (1 + load * sheaths[j]))
+      fibre.setZ(base + k, load * smooth(0.37, 0.95, lengths[j]))
+    }
+    fibre.needsUpdate = true
+  }
   const approach = new T.CubicBezierCurve3()
   // Carry the local cross section (including its split tip) through the
   // bend. Only the handful of load-bearing hairs need new surface normals.
@@ -234,7 +260,7 @@ export function coat(parent, hairs, material) {
     // Join the shaft to a short spiral with matching position and tangent.
     // The spiral tightens until its final point lies on the grain itself.
     const join = 0.78,
-      sweep = 0.81
+      sweep = 0.83 + 0.073 * Math.sin(3.71 * h)
     const angle = arc - sweep
     approach.v0.copy(root)
     approach.v1.lerpVectors(root, tip, 0.34)
@@ -271,6 +297,7 @@ export function coat(parent, hairs, material) {
       const r = radius * (1 + 0.92 * (1 - t))
       if (gap < r) site.addScaledVector(hook, load * (r / Math.max(1e-6, gap) - 1))
     }
+    wet(h, load)
     for (let j = 1; j <= last; j++) {
       const to = Math.min(last, j + 1)
       tangent.subVectors(baseLine[to], baseLine[j - 1]).normalize()
@@ -281,6 +308,7 @@ export function coat(parent, hairs, material) {
         point
           .fromArray(rest, offset)
           .sub(baseLine[j])
+          .multiplyScalar(1 + load * sheaths[j])
           .applyQuaternion(turn)
           .add(curve[j])
           .toArray(position.array, offset)
@@ -291,6 +319,9 @@ export function coat(parent, hairs, material) {
   }
   let deformed = false
   return (p, w) => {
+    // Only this sample needs the actual points where the guard hairs turn
+    // around each grain. Never feed the render pose back into the simulation.
+    const grips = (p.grips = [])
     const m = p.moth,
       i = m.supportTarget ?? w.target,
       f = p.flowers[i]
@@ -306,7 +337,7 @@ export function coat(parent, hairs, material) {
         attached.push({ local, radius: g.radius })
         if (!i && w.state === 'sip' && g.dose) {
           const load = smooth(0.62, 1, g.dose / resistance(g, false))
-          if (load) approaching.push({ local, socket: local, radius: g.radius, load })
+          if (load) approaching.push({ id: g.id, local, socket: local, radius: g.radius, load })
         }
       }
     }
@@ -407,12 +438,19 @@ export function coat(parent, hairs, material) {
       }
       delta.subVectors(bent, tip)
       const moved = load > 0 || delta.lengthSq() > 0
+      if (load || grain?.shed) {
+        const bundle = (grips[grain.id - 1] ??= { stem: V(), sites: [], load })
+        // Keep the unloaded socket direction for the slower camera return.
+        bundle.stem.add(point.subVectors(grain.shed ?? grain.local, root).normalize())
+      }
       if (load) {
         wrap(h, grain.shed ?? grain.local, grain.radius, arc, load)
+        grips[grain.id - 1].sites.push(onMoth(m, curve[last]))
         changedNormals = true
       } else if (moved || deflected[h]) {
         const offset = h * shaftVertices * 3
         if (curled[h]) {
+          wet(h, 0)
           normal.array.set(normals.subarray(offset, offset + shaftVertices * 3), offset)
           curled[h] = 0
           changedNormals = true

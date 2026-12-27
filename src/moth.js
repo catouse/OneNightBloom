@@ -472,13 +472,13 @@ export function createPollen(scene, seed) {
   const group = new T.Group()
   scene.add(group)
   group.userData.subject = 'pollen'
-  const { grain, others, material, colors, detail, select } = exine(group, GRAINS, seed)
+  const { grain, others, material, colors, detail, select, touch } = exine(group, GRAINS, seed)
   const bind = pollenkitt(group)
   const sites = new Array(GRAINS)
   const axis = V(1, 0, 0)
   const rot = new T.Quaternion()
   const spin = new T.Quaternion()
-  function orientation(p, g) {
+  function orientation(p, g, slot) {
     const host =
       g.rotation ?? (g.place === 'anther' ? p.flowers[0].q : g.place === 'stigma' ? p.flowers[1].q : p.moth.q)
     rot.copy(host)
@@ -487,7 +487,9 @@ export function createPollen(scene, seed) {
       const from = g.deposited !== null ? p.moth.q : p.flowers[0].q
       rot.slerp(from, 1 - smooth(0, 0.21, p.t - movedAt / FPS))
     }
-    return rot.multiply(spin.setFromAxisAngle(axis, g.spin))
+    rot.multiply(spin.setFromAxisAngle(axis, g.spin))
+    touch(slot, p.grips?.[g.id - 1], rot, sites[g.id - 1], g.radius)
+    return rot
   }
   const order = (others.userData.grainIndices = [])
   return (p, w, selected = 0, camera) => {
@@ -508,12 +510,12 @@ export function createPollen(scene, seed) {
     for (let i = 0; i < GRAINS; i++) sites[i] = pollenPoint(p, w.pollen[i])
     grain.position.copy(sites[selected])
     grain.scale.setScalar(marked.radius)
-    grain.quaternion.copy(orientation(p, marked))
+    grain.quaternion.copy(orientation(p, marked, 0))
     const near = detail(camera)
     bind(w.pollen, sites, near)
     for (let k = 0; k < order.length; k++) {
       const g = w.pollen[order[k]]
-      instance(others, k, sites[order[k]], g.radius, g.radius, g.radius, orientation(p, g))
+      instance(others, k, sites[order[k]], g.radius, g.radius, g.radius, orientation(p, g, k + 1))
     }
     others.boundingSphere = null
     others.instanceMatrix.needsUpdate = true

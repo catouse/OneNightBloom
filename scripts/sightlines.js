@@ -65,10 +65,10 @@ for (let i = (water ? 34 : 69) * FPS; i <= (water ? 52 : 120) * FPS; i += stride
   }
   const w = night.seek(i)
   const p = sample(w)
-  const shot = framing(water ? 'drop' : 'pollen', p, w, aspect)
   flowers.forEach((f, j) => f.update(p.flowers[j], p.env))
   garden.update(p, 900)
   moth.update(p, w)
+  const shot = framing(water ? 'drop' : 'pollen', p, w, aspect)
   pollen(p, w)
   scene.updateMatrixWorld()
   const pos = V()

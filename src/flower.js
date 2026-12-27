@@ -2,9 +2,22 @@ import * as T from 'three'
 import { ANTHER, NECTAR, V, smooth, mix, random, clamp } from './simulation.js'
 import { mesh, ellipsoid } from './geometry.js'
 import { stigma } from './stigma.js'
-import { filamentBed } from './filaments.js'
+import { filamentBed, throat } from './filaments.js'
+import { seams } from './seams.js'
 import { petalMaterial, wetTrack } from './tissue.js'
-import { layout, waterPetal, sections, refine, fold, vertex, trace, tension, ROWS, COLS } from './petals.js'
+import {
+  layout,
+  waterPetal,
+  sections,
+  refine,
+  fold,
+  vertex,
+  trace,
+  tension,
+  budWidth,
+  ROWS,
+  COLS,
+} from './petals.js'
 
 const color = (v) => new T.Color(v)
 const { sin, cos, PI } = Math
@@ -237,6 +250,8 @@ function corolla(parent, silk, rng, second, dew) {
   geometry.setIndex(indices)
   geometry.boundingSphere = new T.Sphere(V(0, 0, 1), 16.4)
   const { shade, exchange } = shelter(petals, rows, cols, geometry.attributes)
+  const wall = throat(petals, cols, positions)
+  const settle = seams(petals, cols, positions, tissue)
   const groove = waterPetal(petals)
   const trail = wetTrack(second ? -1 : groove)
   const material = petalMaterial(silk, dew, petals, exchange, trail)
@@ -261,8 +276,16 @@ function corolla(parent, silk, rng, second, dew) {
           tissue[4 * k + 3] = taut
         }
       })
-      bladeNormals(p.skin, cols, positions, normals)
     }
+    settle(age)
+    if (age < 18)
+      for (let k = 0; k < positions.length; k += 3) {
+        const width = budWidth(age, positions[k + 2])
+        positions[k] *= width
+        positions[k + 1] *= width
+      }
+    for (const p of petals) bladeNormals(p.skin, cols, positions, normals)
+    wall.measure(f.core)
     shade()
     geometry.attributes.tissue.needsUpdate = true
     geometry.attributes.position.needsUpdate = true
@@ -311,7 +334,7 @@ function corolla(parent, silk, rng, second, dew) {
     }
     return { depth: sum / weight, reveal: smooth(1.97, 4.1, aperture / count) }
   }
-  return { grow, at, model, exchange, meter, groove }
+  return { grow, at, model, exchange, meter, groove, wall }
 }
 
 const ivory = new T.MeshStandardMaterial({ color: 0xffdf8d, roughness: 0.55, emissive: 0x45230a })
@@ -375,9 +398,9 @@ export function createFlower(scene, maps, second, seed, dew) {
     group.scale.setScalar(f.scale)
     core.scale.setScalar(f.core)
     bead.scale.set(f.bead * 1.26, f.bead * 1.21, f.bead)
-    unfurl(f)
-    press(f)
     const changed = petals.grow(f)
+    unfurl(f, petals.wall, changed)
+    press(f)
     for (const drop of drops) {
       if (changed) {
         drop.local = petals.at(drop.petal, drop.u, drop.v, drop.r, normal)

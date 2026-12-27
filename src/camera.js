@@ -125,6 +125,25 @@ function clearNeighbors(shot, p, grains, target) {
   shot.yaw = Math.atan2(axis.x, axis.z)
 }
 
+// A bundle seen end-on disappears behind the grain. Move a little toward
+// its exposed side, then return as the guards unload. Keep the target fixed.
+function frameGrip(shot, p, grip, grain) {
+  if (!grip || shot.distance >= 6) return 0
+  const axis = V().setFromSphericalCoords(1, Math.PI / 2 - shot.pitch, shot.yaw)
+  const stem = grip.stem.clone().normalize().applyQuaternion(p.moth.q)
+  const free = grain.deposited ?? grain.released
+  const returnWeight = free == null ? grip.load : 1 - smooth(0, 1.08, p.t - free / FPS)
+  const close = smooth(6, 1.56, shot.distance)
+  const endOn = smooth(0.66, 0.98, axis.dot(stem))
+  // Look diagonally along the scale rows so a fibre springing back into
+  // the down passes to the side of the grain, even after a disturbed visit.
+  const side = V(1, 0, -0.275).applyQuaternion(p.moth.q).projectOnPlane(stem).normalize()
+  axis.addScaledVector(side, 0.305 * returnWeight * close * endOn).normalize()
+  shot.pitch = Math.asin(axis.y)
+  shot.yaw = Math.atan2(axis.x, axis.z)
+  return close * grip.load
+}
+
 function lerpView(a, b, t) {
   const yawDelta = b.yaw - a.yaw
   const shot = view(
@@ -195,6 +214,8 @@ export function framing(mode, p, w, aspect, garden, dew, selected = 0, blooms) {
     // Magnify optically at the contact. The grains keep their actual sizes
     // and the lens stays on the clear side of the foreleg.
     shot.zoom = mix(clamp((0.029 * distance) / grain.radius, 1.62, 2.18), 1, smooth(1.56, 6.7, distance))
+    const grip = p.grips?.[selected]
+    const contact = frameGrip(shot, p, grip, grain)
     if (selected) clearNeighbors(shot, p, w.pollen, grain)
     // Rack from the dehiscent lip to the coat to the wet lobe. Weight the
     // actual approach and withdrawal, not a scheduled arrival time.
@@ -208,6 +229,11 @@ export function framing(mode, p, w, aspect, garden, dew, selected = 0, blooms) {
     const target = mix(mix(face, atLip, nearAnther * 0.7), atLobe, nearLobe * 0.5 + 0.32 * transfer)
     const tolerance = Math.min((shot.spread * 0.57) / shot.zoom ** 0.85, grain.radius * 0.76)
     shot.focusOffset = clamp(target, face - tolerance, face + tolerance)
+    if (contact) {
+      let front = 0
+      for (const site of grip.sites) front = Math.min(front, depthOffset(shot, site))
+      shot.focusOffset = mix(shot.focusOffset, Math.max(-grain.radius, front), 0.5 * contact)
+    }
     if (grain.released === null) return shot
     const age = p.t - grain.released / FPS
     const landing = smooth(-3.8, -8.4, pos.y)
