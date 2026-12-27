@@ -452,6 +452,7 @@ export function createGarden(scene, leaf, seed, dew, bark) {
   const trails = scentTrails(scene)
   return {
     beetle: beetle.bug,
+    blades: [...blades, landingLeaf],
     dew: { leaf: blades[0].group, drop: blades[0].group.userData.drops.reduce((a, b) => (a.r > b.r ? a : b)) },
     update(p, h, showScent = false) {
       for (const blade of blades) blade.motion(p.t, p.env)

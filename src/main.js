@@ -80,7 +80,7 @@ function run(maps) {
     pending = false,
     resized = true
   const viewer = new Viewer(canvas, scene, garden, invalidate, select, flowers)
-  const ambience = createAmbience(invalidate)
+  const ambience = createAmbience(invalidate, garden.blades)
 
   function invalidate() {
     nextIdle = 0
@@ -209,7 +209,7 @@ function run(maps) {
     garden.update(p, canvas.height, state.mode === 'scent')
     moth.update(p, w, waiting ? 1 : rate)
     const shot = viewer.update(p, w, dt)
-    ambience.update(p, viewer.camera, shot.focus, running || waiting, fromStep)
+    ambience.update(p, viewer.camera, shot.focus, running || waiting, fromStep, w)
     moth.detail(viewer.camera)
     pollen(p, w, state.grain, viewer.camera)
     flowers.forEach((f) => f.detail(viewer.camera))

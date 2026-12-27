@@ -184,7 +184,9 @@ export function advanceWater(w, p) {
     return
   }
 
+  const descending = water.speed < 0
   water.speed += (-102 * water.bend - 5.3 * water.speed) / FPS
+  if (water.impact !== null && descending && water.speed >= 0) water.rebound ??= w.step
   water.bend += water.speed / FPS
   const q = bladePose(p.t, p.env, leafPhase, water.bend)
   if (large.place === 'air') {

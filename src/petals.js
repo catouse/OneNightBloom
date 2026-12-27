@@ -649,7 +649,16 @@ export function bendPetals(f, p, drops) {
   }
   let still = age > 77 && !p.env.wind && !near
   for (const petal of petals) {
+    const pinned = !petal.slipped
     peel(petal, petals[petal.neighbor], age)
+    // Remember the last loaded margin that came free, including between frames.
+    if (pinned && petal.slipped && petal.j && petal.held > 0.056) {
+      const peer = petals[petal.neighbor]
+      const x = (petal.ca * petal.arm + peer.ca * peer.arm) / 2
+      const y = (petal.sa * petal.arm + peer.sa * peer.arm) / 2
+      const z = 0.6 * petal.len * cos(petal.angle)
+      canopy.slip = { step: p.step, pos: V(x, y, z), strain: petal.held }
+    }
     petal.pressure = Math.max(petal.pressure, Math.max(0, petal.held) * 6)
     petal.speed += (petal.force - 4.8 * petal.speed) / FPS
     petal.flex += petal.speed / FPS
