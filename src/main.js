@@ -9,6 +9,7 @@ import { Night, sample, DEFAULT_SEED, FPS, END, GRAINS, clamp } from './simulati
 import { Viewer } from './camera.js'
 import { setupUI } from './interface.js'
 import { IdleMotion, atRest } from './idle.js'
+import { createAmbience } from './ambience.js'
 
 const canvas = document.querySelector('#world')
 const loading = document.querySelector('#loading')
@@ -79,6 +80,7 @@ function run(maps) {
     pending = false,
     resized = true
   const viewer = new Viewer(canvas, scene, garden, invalidate, select, flowers)
+  const ambience = createAmbience(invalidate)
 
   function invalidate() {
     nextIdle = 0
@@ -121,6 +123,7 @@ function run(maps) {
     seek(0)
   }
   const ui = setupUI({
+    ambience,
     toggle() {
       if (t >= END) return start()
       state.playing = !state.playing
@@ -195,6 +198,7 @@ function run(maps) {
     const running = state.playing && !state.scrubbing
     const waiting = atRest(t, state) && !reducedMotion.matches
     const motion = idle.update(running || waiting ? dt : 0, waiting)
+    const fromStep = Math.floor(t * FPS)
     if (running) t = Math.min(END, t + dt * state.rate)
     if (t >= END) state.playing = false
     const w = night.seek(Math.floor(t * FPS))
@@ -205,6 +209,7 @@ function run(maps) {
     garden.update(p, canvas.height, state.mode === 'scent')
     moth.update(p, w, waiting ? 1 : rate)
     const shot = viewer.update(p, w, dt)
+    ambience.update(p, viewer.camera, shot.focus, running || waiting, fromStep)
     moth.detail(viewer.camera)
     pollen(p, w, state.grain, viewer.camera)
     flowers.forEach((f) => f.detail(viewer.camera))

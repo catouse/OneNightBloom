@@ -117,6 +117,63 @@ function describe(mode, p, w, selected) {
   return ['昙花', text]
 }
 
+function soundControl(ambience, show) {
+  const button = $('#sound')
+  if (!window.AudioContext) {
+    button.hidden = true
+    return
+  }
+  const preference = 'one-night-bloom:muted'
+  let muted = false,
+    started = false
+  try {
+    muted = localStorage.getItem(preference) === '1'
+  } catch {
+    // The control still works when browser storage is unavailable.
+  }
+  function display() {
+    const audible = started && !muted
+    icon(button, audible ? 'sound' : 'mute')
+    label(button, audible ? '静音' : '开启环境音')
+  }
+  function start() {
+    started = true
+    display()
+    ambience.play().catch(() => {
+      if (muted || document.hidden) return
+      muted = true
+      ambience.stop()
+      display()
+      show('环境音暂时无法播放')
+    })
+  }
+  function unlock(e) {
+    if (started || muted || button.contains(e.target) || document.hidden) return
+    if (e.type === 'pointerup' && (e.button !== 0 || !e.isPrimary)) return
+    if (e.type === 'keydown' && (e.ctrlKey || e.altKey || e.metaKey || !['Space', 'Enter'].includes(e.code))) return
+    start()
+  }
+  document.addEventListener('pointerup', unlock, true)
+  document.addEventListener('keydown', unlock, true)
+  button.onclick = () => {
+    muted = started && !muted
+    if (muted) {
+      ambience.stop()
+      display()
+    } else start()
+    try {
+      localStorage.setItem(preference, muted ? '1' : '0')
+    } catch {
+      // Keep the choice for this page only.
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!started || muted) return
+    if (document.hidden) ambience.stop(true)
+    else start()
+  })
+}
+
 export function setupUI(actions) {
   const player = $('#play'),
     follow = $('#follow'),
@@ -148,6 +205,7 @@ export function setupUI(actions) {
     notice.hidden = false
     timer = setTimeout(() => (notice.hidden = true), delay)
   }
+  soundControl(actions.ambience, show)
   const closePop = () => {
     if (!pop) return
     $('#' + pop.getAttribute('aria-controls')).hidden = true

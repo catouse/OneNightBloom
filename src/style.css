@@ -97,9 +97,9 @@ footer { gap: clamp(32px, 3.8vw, 74px); bottom: var(--bottom); z-index: 3; }
 #tracker::before { content: ''; position: absolute; inset: -5px; border: 1px solid #ffdd8d57; border-radius: 50%; }
 #app[data-detail=true] .shade { background: linear-gradient(to bottom,#011118c9,transparent 22%,transparent 63%,#010c0ef2 100%); }
 .immersive header { justify-content: flex-end; }
-.immersive header .brand, .immersive .tools > :not(#expand), .immersive footer,
+.immersive header .brand, .immersive .tools > :not(#expand, #sound), .immersive footer,
 .immersive #observation, .immersive #notice, .immersive .shade { display: none; }
-.immersive #expand { background: #03151865; }
+.immersive #expand, .immersive #sound { background: #03151865; }
 dialog { width: min(428px, calc(100vw - 32px)); padding: 31px 34px 28px; overscroll-behavior: contain; }
 dialog::backdrop { background: #000d1294; backdrop-filter: blur(5px); }
 #dismiss { position: absolute; top: 18px; right: 16px; }
@@ -149,7 +149,7 @@ h3 { font-size: 15px; margin: 0 0 5px; font-weight: 550; }
   .iconButton svg,.tool svg { width: 18px; height: 18px; }
   .tool span,.divider { display: none; }
   .tools { gap: 6px; }
-  #illumination { right: -80px; }
+  #illumination { right: -122px; }
   #follow { height: 43px; padding: 0 16px; gap: 6px; font-size: 14px; }
   #follow svg { width: 20px; height: 20px; }
   .clock time { font-size: 22px; }
@@ -167,6 +167,7 @@ h3 { font-size: 15px; margin: 0 0 5px; font-weight: 550; }
   dialog { padding: 26px 24px 23px; }
 }
 @media (max-width: 405px) {
+  .tools { gap: 3px; }
   footer { column-gap: 10px; }
   .transport { gap: 8px; }
   #speed { font-size: 13px; padding: 0 8px; }
@@ -174,6 +175,8 @@ h3 { font-size: 15px; margin: 0 0 5px; font-weight: 550; }
 @media (max-width: 370px) {
   :root { --edge: 14px; }
   .brand img,.clock svg { display: none; }
+  .tools { gap: 1px; }
+  #illumination { right: -110px; }
   #follow { padding: 0 11px; }
   #speed svg { display: none; }
   #speed { min-width: 40px; }
