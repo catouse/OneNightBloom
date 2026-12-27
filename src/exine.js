@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { V, mix, random, smooth } from './anatomy.js'
+import { TAU, V, mix, random, smooth } from './anatomy.js'
 import { instances, mesh, MICRO_CASTERS } from './geometry.js'
 
 const { cos, sin, sqrt, abs, atan2 } = Math
@@ -26,7 +26,7 @@ function pits() {
   for (let i = 0; i < count; i++) {
     const y = (2 * (i + 0.19 + 0.62 * rng())) / count - 1
     const r = sqrt(1 - y * y)
-    const a = i * golden + (0.053 * (rng() - 0.5)) / Math.max(0.25, r)
+    const a = i * golden + (0.115 * (rng() - 0.5)) / Math.max(0.25, r)
     sites.push(V(r * cos(a), y, r * sin(a)))
   }
   return (x, y, z) => {
@@ -45,8 +45,10 @@ function pits() {
   }
 }
 
-function shell(detailed) {
-  const g = detailed ? new T.SphereGeometry(1, 196, 124) : new T.SphereGeometry(1, 31, 20)
+function shell(relief) {
+  const g = relief
+    ? new T.SphereGeometry(1, relief.image.width, relief.image.height)
+    : new T.SphereGeometry(1, 31, 20)
   const { position } = g.attributes
   const colors = new Float32Array(position.count * 3)
   const honey = new T.Color(0xf49516),
@@ -59,9 +61,21 @@ function shell(detailed) {
       y = position.getY(i),
       z = position.getZ(i)
     const { seam, lip, pore } = furrow(x, y, z)
-    const wall = field(x, y, z)
+    const wall = field(
+      x + 0.031 * sin(y * 8 + z * 4),
+      y + 0.033 * sin(7 * z - 4 * x),
+      z + 0.04 * cos(5 * x + 6 * y)
+    )
     const ripple = sin(13 * x + 11 * z) * cos(19 * y - 5 * z)
-    const bump = detailed ? 0.037 * (wall - 0.48) : 0.065 * (wall - 0.32)
+    const bump = relief ? (0.036 + 0.013 * sin(x * 9 - y * 6)) * (wall - 0.48) : 0.032 * (wall - 0.32)
+    // Bake the very same cells into the relief used by the neighbouring
+    // grains. Drop the duplicate meridian and reverse the latitude.
+    if (relief) {
+      const { width, height, data } = relief.image
+      const col = i % (width + 1),
+        row = height - Math.floor(i / (width + 1))
+      if (col < width && row < height) data[row * width + col] = 255 * mix(wall, 0.5, seam)
+    }
     const r = 0.991 + 0.018 * ripple + bump * (1 - seam) - 0.094 * seam + 0.021 * lip - 0.045 * pore
     position.setXYZ(i, x * r * 1.017, y * r * 0.957, z * r)
     tint
@@ -94,42 +108,95 @@ function spine(fine) {
   const colors = []
   for (let i = 0; i < position.count; i++) {
     const t = uv.getY(i)
-    position.setX(i, position.getX(i) + 0.034 * t * t)
     colors.push(1, mix(0.36, 0.92, t), mix(0.018, 0.41, t * t))
   }
   shape.setAttribute('color', new T.Float32BufferAttribute(colors, 3))
-  shape.computeVertexNormals()
-  return shape
+  return (matrix, bend, broken) => {
+    const thorn = shape.clone()
+    const pos = thorn.attributes.position
+    // Only the cell wall has pits. A spine has a smooth waxy surface.
+    thorn.attributes.uv.array.fill(0)
+    for (let i = 0; i < pos.count; i++) {
+      const x = position.getX(i),
+        y = position.getY(i),
+        z = position.getZ(i)
+      const t = uv.getY(i)
+      // A broken thorn has a sheared stump and an irregular pale lip.
+      const h = broken ? Math.min(y, broken + x * 0.43 + z * 0.27) : y
+      const curl = bend * t * t
+      pos.setXYZ(i, x + curl, h, z * 0.83 + 0.41 * curl)
+      if (h < y) thorn.attributes.color.setXYZ(i, 1, 0.64, 0.21)
+    }
+    thorn.computeVertexNormals()
+    return thorn.applyMatrix4(matrix)
+  }
 }
 
-function wax() {
+// Share the same tissue deformations across all three resolutions and
+// the close shadow pass. Each grain has its own mix of collapsed regions.
+// Move a spine with the wall under it, shortening only the exposed tip.
+function weather(wall, bodyCount) {
+  const { position, normal } = wall.attributes
+  const modes = [V(-0.61, 0.42, 0.67), V(0.79, 0.61, -0.16), V(0.22, -0.92, -0.31)]
+  const gradients = { position: [], normal: [] }
+  wall.morphTargetsRelative = true
+  const pt = V(),
+    n = V()
+  for (const axis of modes) {
+    axis.normalize()
+    const across = V(axis.z, 0, -axis.x).normalize()
+    const along = V().crossVectors(across, axis)
+    const changed = position.clone()
+    for (let i = 0; i < position.count; i++) {
+      pt.fromBufferAttribute(position, i)
+      n.copy(pt).normalize()
+      const v = n.dot(along),
+        u = n.dot(across) + 0.094 * sin(v * 5)
+      const basin = smooth(0.66, 0.99, n.dot(axis))
+      const crease = Math.exp(-u * u * 46) * basin
+      const height = i < bodyCount ? 0 : Math.max(0, pt.length() - 0.995)
+      const loss = 0.104 * basin + 0.105 * crease + 0.69 * height * basin
+      pt.addScaledVector(n, 0.029 * sin(9 * u + 3 * v) * basin - loss).addScaledVector(across, -0.057 * u * basin)
+      changed.setXYZ(i, pt.x, pt.y, pt.z)
+    }
+    const bent = new T.BufferGeometry()
+    bent.setIndex(wall.index)
+    bent.setAttribute('position', changed)
+    bent.computeVertexNormals()
+    const normals = bent.attributes.normal
+    for (let i = 0; i < changed.array.length; i++) {
+      changed.array[i] -= position.array[i]
+      normals.array[i] -= normal.array[i]
+    }
+    gradients.position.push(changed)
+    gradients.normal.push(normals)
+  }
+  wall.morphAttributes = gradients
+  return wall
+}
+
+function wax(relief = null) {
   const material = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.49 })
+  material.bumpMap = relief
+  material.bumpScale = 0.61
   material.onBeforeCompile = (shader) => {
-    // The persistent tint is shared between the close-up and the instance
-    // batch. The same sector keeps its chipped spines when selection changes.
-    shader.vertexShader =
-      'uniform vec3 diffuse;\n' +
-      shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        /* glsl */ `
-      #include <begin_vertex>
-      vec3 dye = diffuse;
-      #ifdef USE_INSTANCING_COLOR
-        dye *= instanceColor;
-      #endif
-      float seed = dot(dye,vec3(62.,-149.,213.));
-      float crack = sin(dot(position,vec3(6.1,-4.,3.3))+seed) + cos(position.z*7.-seed*.7);
-      float wear = smoothstep(.96,1.67,crack);
-      float h = max(length(position)-1.003,0.);
-      transformed *= 1.-wear*(.018+.74*h);
-      vColor.rgb *= 1.-wear*vec3(.11,.22,.17);
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <morphtarget_vertex>',
+      /* glsl */ `
+      #include <morphtarget_vertex>
+      float wear = smoothstep(.015,.18,length(transformed-position));
+      vColor.rgb *= 1.-wear*vec3(.33,.49,.38);
     `
-      )
+    )
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <opaque_fragment>',
       /* glsl */ `
       float grazing=1.-max(0.,dot(normal,normalize(vViewPosition)));
       outgoingLight+=diffuseColor.rgb*vec3(.24,.21,.085)*(.71+grazing*grazing);
+      #ifdef USE_BUMPMAP
+        float cell=texture2D(bumpMap,vBumpMapUv).r;
+        outgoingLight*=1.+(cell-.5)*vec3(.24,.34,.52);
+      #endif
       #include <opaque_fragment>
     `
     )
@@ -142,42 +209,60 @@ export function exine(parent, count, seed) {
   const colors = Array.from({ length: count }, () =>
     new T.Color(0xffd79b).lerp(new T.Color(0xfff8df), rng()).multiplyScalar(0.87 + 0.32 * rng())
   )
-  const far = shell(false)
-  const others = instances(parent, wax(), count - 1, far, false)
+  const relief = new T.DataTexture(new Uint8Array(196 * 124), 196, 124, T.RedFormat)
+  relief.wrapS = T.RepeatWrapping
+  relief.minFilter = T.LinearMipmapLinearFilter
+  relief.magFilter = T.LinearFilter
+  relief.generateMipmaps = true
+  const far = shell()
+  const bodyCount = far.attributes.position.count
+  const weathering = colors.map(() => [0.16 + 0.84 * Math.sqrt(rng()), rng(), 0.12 + 0.86 * rng()])
+  const others = instances(parent, wax(relief), count - 1, far, false)
   others.frustumCulled = false
   const grain = new T.Group()
   parent.add(grain)
   const material = wax()
   // Both shells share the same spine roots. The neighbours use four-sided
   // tips and one instanced draw, so their profiles survive a rack focus.
-  const high = [shell(true)],
+  const high = [shell(relief)],
     medium = [far]
+  relief.needsUpdate = true
   const straight = V(0, 1, 0)
   const tip = spine(true),
     coarse = spine(false)
   const transform = new T.Matrix4()
   const q = new T.Quaternion()
   for (let i = 0; i < 175; i++) {
-    const a = i * golden + 0.082 * (rng() - 0.5)
     const y = (i + 0.15 + 0.7 * rng()) / 87.5 - 1,
       r = sqrt(1 - y * y)
+    const a = i * golden + (0.22 * (rng() - 0.5)) / Math.max(r, 0.38) + 0.17 * sin(6 * y)
     const n = V(r * cos(a), y, r * sin(a))
     if (furrow(n.x, n.y, n.z).seam > 0.11) continue
     const foot = n
       .clone()
       .multiply(V(1.017, 0.957, 1))
-      .multiplyScalar(0.99)
-    const width = 0.69 + 0.48 * rng()
-    const length = (0.63 + 0.62 * rng()) * (rng() < 0.09 ? 0.32 : 1)
-    transform.compose(foot, q.setFromUnitVectors(straight, n), V(width, length, width))
-    high.push(tip.clone().applyMatrix4(transform))
-    medium.push(coarse.clone().applyMatrix4(transform))
+      .multiplyScalar(0.978)
+    const width = 0.54 + 0.7 * rng()
+    const length = 0.59 + 0.84 * rng()
+    const bend = 0.012 + 0.057 * rng()
+    const broken = rng() < 0.15 ? 0.044 + 0.042 * rng() : 0
+    q.setFromUnitVectors(straight, n).multiply(new T.Quaternion().setFromAxisAngle(straight, TAU * rng()))
+    transform.compose(foot, q, V(width, length, width))
+    high.push(tip(transform, bend, broken))
+    medium.push(coarse(transform, bend, broken))
   }
-  const fine = mergeGeometries(high)
-  const nearby = mergeGeometries(medium)
+  const fine = weather(mergeGeometries(high), high[0].attributes.position.count)
+  const nearby = weather(mergeGeometries(medium), bodyCount)
+  weather(far, bodyCount)
   const wall = mesh(grain, fine, material, false)
   others.layers.enable(MICRO_CASTERS)
   wall.layers.enable(MICRO_CASTERS)
+  function select(id, order) {
+    wall.morphTargetInfluences = weathering[id]
+    for (const [index, other] of order.entries())
+      others.setMorphAt(index, { morphTargetInfluences: weathering[other] })
+    others.morphTexture.needsUpdate = true
+  }
   // At a few pixels across, individual spines are below the sampling limit.
   // Share the neighbour mesh in wide shots, retaining the grain's own pose.
   function detail(camera) {
@@ -186,5 +271,5 @@ export function exine(parent, count, seed) {
     others.geometry = near ? nearby : far
     return near
   }
-  return { grain, others, material, colors, detail }
+  return { grain, others, material, colors, detail, select }
 }

@@ -172,6 +172,35 @@ function velvet(parent, rng, fur, fine) {
       instance(openings, k + 1, p.addScaledVector(n, r), r, r * 0.34, r * 0.43, n, 0x2d2018)
     }
   fine.push(openings)
+  // Down grows in small tufts between the longer guard hairs. Give each
+  // its own sweep but leave the original follicles responsible for pickup.
+  const down = random(1284)
+  const guards = hairs.length
+  for (let i = 0; i < guards; i++) {
+    const { root, tip, n, width, col } = hairs[i]
+    const curl = sin(31 * root.x + 18 * root.z)
+    const count = Math.floor(0.92 + 0.48 * curl + 0.93 * down())
+    for (let j = 0; j < count; j++) {
+      const fork = width.clone().projectOnPlane(n).normalize()
+      const sign = j ? -1 : 1
+      const foot = root.clone().addScaledVector(fork, sign * (0.0007 + 0.002 * down()))
+      const end = root
+        .clone()
+        .lerp(tip, 0.59 + 0.28 * down())
+        .addScaledVector(fork, sign * (0.005 + 0.014 * down()) + 0.008 * curl)
+      hairs.push({
+        root: foot,
+        n,
+        tip: end,
+        col: col.clone().multiplyScalar(0.75 + 0.49 * down()),
+        width: width
+          .clone()
+          .multiplyScalar(0.22 + 0.32 * down())
+          .applyAxisAngle(n, down() - 0.5),
+        down: true,
+      })
+    }
+  }
   const bend = coat(parent, hairs, scaleMat)
   return (p, w) => {
     const feed = p.moth.support * p.moth.reach
@@ -431,7 +460,7 @@ export function createPollen(scene, seed) {
   const group = new T.Group()
   scene.add(group)
   group.userData.subject = 'pollen'
-  const { grain, others, material, colors, detail } = exine(group, GRAINS, seed)
+  const { grain, others, material, colors, detail, select } = exine(group, GRAINS, seed)
   const bind = pollenkitt(group)
   const sites = new Array(GRAINS)
   const axis = V(1, 0, 0)
@@ -461,6 +490,7 @@ export function createPollen(scene, seed) {
         others.setColorAt(slot++, color)
       })
       others.instanceColor.needsUpdate = true
+      select(selected, order)
     }
     const marked = w.pollen[selected]
     for (let i = 0; i < GRAINS; i++) sites[i] = pollenPoint(p, w.pollen[i])

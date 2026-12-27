@@ -83,10 +83,13 @@ void main(){
   // Keep the colour of a near hair out of the far sample and vice versa.
   // A single subpixel strand covers less aperture than a solid foreground.
   bool front = coverage>.35 && -nearC > farC*.34;
-  float c = front ? nearC * mix(.69,1.,coverage*.25) : farC;
+  float density=smoothstep(.58,3.8,coverage);
+  float c = front ? nearC * mix(.62,1.,density) : farC;
   vec3 layer = front ? foreground/max(.001,coverage) :
     (rgb-foreground)/max(.001,4.-coverage);
-  gl_FragColor = vec4(mix(.25*rgb,layer,front?.66:.82), .5+.5*c);
+  // A lone sliver of bright down contributes only its covered area to
+  // the defocused layer, otherwise it blooms like a solid white scale.
+  gl_FragColor = vec4(mix(.25*rgb,layer,front?mix(.14,.72,density):.82), .5+.5*c);
 }
 `
 

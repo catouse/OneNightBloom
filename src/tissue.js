@@ -218,24 +218,36 @@ export function cuticle(petals) {
   return texture
 }
 
-// Compare every shadow sample to the tangent plane of the petal. Testing
-// a single depth across the disk prints a stipple on grazing, backlit folds.
+// Integrate an extended source. For each ray, split the light path into
+// a short contact interval and a wider cone beyond it. A difference of
+// two hardware depth comparisons isolates the first interval, even on
+// drivers that cannot fetch raw depth from a comparison sampler.
 const petalShadow = /* glsl */ `
 #include <shadowmap_pars_fragment>
 #if defined(USE_SHADOWMAP) && defined(SHADOWMAP_TYPE_PCF)
+uniform vec2 shadowDepth;
 float sheetShadow(sampler2DShadow source, vec2 size, float strength, float bias, float radius, vec4 projected) {
   vec3 q=projected.xyz/projected.w;
   vec3 plane=cross(dFdx(q),dFdy(q));
   vec2 slope=-plane.xy*sign(plane.z)/max(abs(plane.z),1.e-14);
   if (q.x<0. || q.y<0. || q.x>1. || q.y>1. || q.z>1.) return 1.;
-  vec3 h=fract(gl_FragCoord.xyx*.1031);
-  h+=dot(h,h.yzx+33.33);
-  float rotation=PI2*fract((h.x+h.y)*h.z);
+  // Interleave neighbouring pixel patterns, keeping them fixed at rest.
+  float phase=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.005838))));
+  float rotation=PI2*phase;
+  float dz=projected.w>1.5 ? shadowDepth.x/(projected.w*projected.w) : shadowDepth.y;
   float sum=0.;
   for(int i=0;i<6;i++) {
-    vec2 offset=vogelDiskSample(i,6,rotation)*radius/size;
-    float depth=q.z+bias+clamp(dot(offset,slope),-.008,.008);
-    sum+=texture(source,vec3(q.xy+offset,depth));
+    vec2 ray=vogelDiskSample(i,6,rotation)*radius/size;
+    // Stagger the split depths (cm) to avoid a ring when an opening
+    // petal moves out of contact. Both footprints follow its tangent.
+    float u=fract(float(i)*.618034+.23+.154*phase);
+    float split=dz*(.16+2.25*u*u);
+    vec2 inner=ray*(.23+.34*u);
+    vec2 outer=ray*(1.42+1.18*u);
+    float z=q.z+bias+clamp(dot(inner,slope),-.008,.008);
+    float contact=texture(source,vec3(q.xy+inner,z-split))-texture(source,vec3(q.xy+inner,z));
+    float farZ=q.z+bias+clamp(dot(outer,slope),-.018,.018)-split;
+    sum+=texture(source,vec3(q.xy+outer,farZ))*(1.-contact);
   }
   return mix(1.,sum/6.,strength);
 }
@@ -248,8 +260,13 @@ float sheetShadow(sampler2DShadow source, vec2 size, float strength, float bias,
 // Thus a stamen between a backlight and a petal leaves a silhouette on it.
 const lightThrough = T.ShaderChunk.lights_fragment_begin.replaceAll('getShadow(', 'sheetShadow(').replaceAll(
   'RE_Direct( directLight,',
-  `through += directLight.color * pow(max(0., .24 - .76 * dot(bedNormal,directLight.direction)), 1.45);
-   scatter += directLight.color * max(0.,.53 + .47 * dot(bedNormal,directLight.direction));
+  `{
+     float incidence=dot(bedNormal,directLight.direction);
+     float depth=mix(vPath.x,vPath.y,smoothstep(-.42,.42,incidence*faceDirection));
+     vec3 filteredBeam=directLight.color*exp(-depth*vec3(.48,.67,.93));
+     through += filteredBeam * pow(max(0., .29 - .71 * incidence), 1.32);
+     scatter += filteredBeam * max(0.,.56 + .44 * incidence);
+   }
    RE_Direct( directLight,`
 )
 
@@ -274,7 +291,7 @@ export function petalMaterial(silk, dew, petals, exchange) {
     shader.uniforms.cuticle = { value: moisture }
     shader.uniforms.neighbours = { value: exchange }
     shader.vertexShader =
-      'uniform sampler2D neighbours; attribute vec4 tissue, epidermis; varying vec4 vTissue, vSkin, vExchange;\n' +
+      'uniform sampler2D neighbours; attribute vec4 tissue, epidermis; varying vec4 vTissue, vSkin, vExchange; varying vec3 vPath;\n' +
       shader.vertexShader.replace(
         '#include <begin_vertex>',
         /* glsl */ `
@@ -285,11 +302,22 @@ export function petalMaterial(silk, dew, petals, exchange) {
         float h=dims.y/(2.*${petals.length}.);
         vec2 coord=(vec2(epidermis.w*(dims.x-1.),epidermis.x*h+uv.y*(h-1.))+.5)/dims;
         vExchange=texture2D(neighbours,coord)*(255./64.);
-        vTissue.y=max(tissue.y,texture2D(neighbours,coord+vec2(0.,.5)).r);
+        coord.y+=.5;
+        vec4 path=texture2D(neighbours,coord);
+        vTissue.y=max(tissue.y,path.r);
+        // Light travels farther along the veins. Clamp the filter to this
+        // blade so a curled tip never borrows the next blade's exposure.
+        vec2 dx=vec2(.67/dims.x,0.);
+        float dy=1.36/dims.y;
+        float start=.5+(.5+epidermis.x*h)/dims.y;
+        vec2 along=clamp(coord.yy+vec2(-dy,dy),start,start+(h-1.)/dims.y);
+        float soft=.32*path.a+.13*(texture2D(neighbours,coord-dx).a+texture2D(neighbours,coord+dx).a)
+          +.21*(texture2D(neighbours,vec2(coord.x,along.x)).a+texture2D(neighbours,vec2(coord.x,along.y)).a);
+        vPath=vec3(path.gb*(255./64.),soft);
       `
       )
     shader.fragmentShader =
-      'uniform highp sampler2DArray ribs,cuticle; uniform sampler2D anatomy; uniform float brightness, lamp, sunset; varying vec4 vTissue, vSkin, vExchange;\n' +
+      'uniform highp sampler2DArray ribs,cuticle; uniform sampler2D anatomy; uniform vec3 foliage, throat, moon, rimGlow, lantern; varying vec4 vTissue, vSkin, vExchange; varying vec3 vPath;\n' +
       shader.fragmentShader
         .replace(
           '#include <map_fragment>',
@@ -312,7 +340,7 @@ export function petalMaterial(silk, dew, petals, exchange) {
         float lip = smoothstep(.3,1.,vTissue.x);
         float press = vTissue.y * (.84 + .16*vTissue.x);
         float base = 1.-smoothstep(.0,.47,v);
-        float heart = 1.-smoothstep(.06,.57,v);
+        float heart = 1.-smoothstep(.05,.68,v);
         float rib = texture(ribs,vec3(vSkin.w,v,vSkin.x)).r;
         vec2 veinUv=vec2(skinUV.x*(1.15+.23*sin(phase)),v*.87+.12*cos(phase));
         veinUv.x += .009*sin(v*10.+phase)+.009*sin(v*23.+9.*vMapUv.x+phase);
@@ -352,28 +380,31 @@ export function petalMaterial(silk, dew, petals, exchange) {
         float edge = pow(1.-min(1.,abs(dot(normal,normalize(vViewPosition)))),2.4);
         // A second sheet preferentially absorbs blue. Broad diffuse return
         // draws its colour from the neighbours and responds to all lights.
-        vec3 pass = exp(-vExchange.w * vec3(.49,.64,.88));
+        vec3 pass = exp(-(vPath.x+vPath.y) * vec3(.42,.56,.81));
         vec3 returned = vExchange.rgb / (1. + .77*vExchange.w);
         vec3 ambient = reflectedLight.indirectDiffuse;
         vec3 received = ambient*.81 + diffuseColor.rgb*(.038*scatter+.056*through);
         vec3 bleed = returned*received*(.88+.32*wet)*(.67+.33*filterColor);
-        vec3 filtered = diffuseColor.rgb * filterColor * through * pass;
-        vec3 transmission = filtered * (.188+.09*lip+.055*edge+.086*membrane)*(.79+.33*wet);
+        vec3 filtered = diffuseColor.rgb * filterColor * through;
+        vec3 transmission = filtered * (.225+.103*lip+.055*edge+.095*membrane)*(.79+.33*wet);
         // Broad green return from the foliage below, warm interreflection
         // inside the floral tube, cooler sky at the free translucent edges.
-        float down = max(0.,-(normal * mat3(viewMatrix)).y);
-        vec3 leaf = down*down*diffuseColor.rgb*vec3(.048,.113,.069)*(.4+brightness);
-        vec3 bounce = heart*diffuseColor.rgb*vec3(.58,.242,.053)*(.48+.82*lamp+.53*sunset);
-        vec3 milk = diffuseColor.rgb*scatter*(.021+.049*(1.-filterColor))*(.79+.31*wet);
+        vec3 nWorld=bedNormal*mat3(viewMatrix);
+        float down = max(0.,-nWorld.y);
+        vec3 leaf = down*down*diffuseColor.rgb*foliage*(.36+.64*vPath.z);
+        vec3 bounce = heart*diffuseColor.rgb*throat*(.52+.48*vPath.z);
+        vec3 sky=(moon+.75*rimGlow+lantern)*vPath.z;
+        vec3 milk = diffuseColor.rgb*(scatter*.65+sky*(.14+.12*wet))*
+          (.018+.059*(1.-filterColor))*(.74+.36*wet);
         vec3 sheen = edge*ambient*(.17+.39*wet)+(.044+.082*wet)*lip*through*filterColor;
-        vec3 lit = outgoingLight*vec3(1.03,1.06,1.115) + transmission + milk + sheen + leaf;
-        lit *= .72+.28*pass;
-        outgoingLight = lit*(1.-press*vec3(.32,.31,.27)) + (bounce+bleed)*(1.-.26*press);
+        vec3 lit = outgoingLight*vec3(1.02,1.035,1.07) + transmission + milk + sheen + leaf;
+        lit *= .63+.37*pass;
+        outgoingLight = lit*(1.-press*vec3(.34,.34,.3)) + (bounce+bleed)*(1.-.32*press);
         // Roll over the white shoulder in luminance so fine veins retain
         // their contrast even when a pale petal is lit from both sides.
         float y = dot(outgoingLight,vec3(.2126,.7152,.0722));
         float excess = max(0.,y-.43);
-        outgoingLight *= (1. + .43*excess)/(1. + .84*excess);
+        outgoingLight *= (1. + .36*excess)/(1. + .87*excess);
         float thin = .125*filterColor.g*(.28+.64*lip+.27*length(through))+.118*membrane+.098*water;
         diffuseColor.a = 1. - clamp(thin,.009,.32)*(1.-clamp(press,0.,1.));
         #include <opaque_fragment>

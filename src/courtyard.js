@@ -9,12 +9,15 @@ export function courtyard(plate) {
     sunset: { value: 0 },
     brightness: { value: 0 },
     lamp: { value: 0 },
-    moonDir: { value: V(-13, 27, 20).normalize() },
+    moonDir: { value: V(-20, 27, 16).normalize() },
     rimDir: { value: V(15, 20, -30).normalize() },
     lampDir: { value: V(9, 2.1, 5).normalize() },
     moon: { value: new T.Color() },
     rimGlow: { value: new T.Color() },
     lantern: { value: new T.Color() },
+    foliage: { value: new T.Color() },
+    throat: { value: new T.Color() },
+    shadowDepth: { value: new T.Vector2() },
   }
 }
 
@@ -81,10 +84,12 @@ export const reflectedGarden =
     return trees*(1.17+1.63*sky)+lower*(.5+1.74*brightness);
   }
   vec3 glints(vec3 dir,float sharpness){
-    float key=pow(max(0.,dot(dir,moonDir)),sharpness);
-    float rim=pow(max(0.,dot(dir,rimDir)),sharpness*.62);
+    // Two radii: the bright core of the source and the much wider
+    // skylight around it. Wet leaves and water see the same highlight.
+    float key=pow(max(0.,dot(dir,moonDir)),sharpness*.27);
+    float rim=pow(max(0.,dot(dir,rimDir)),sharpness*.16);
     float light=pow(max(0.,dot(dir,lampDir)),sharpness*1.37);
-    return moon*key + rimGlow*rim*.66 + lantern*light*1.92;
+    return moon*key*(.11+.78*key*key*key) + rimGlow*rim*(.086+.52*rim*rim*rim) + lantern*light*1.92;
   }
 `
 

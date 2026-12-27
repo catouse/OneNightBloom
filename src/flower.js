@@ -4,7 +4,7 @@ import { mesh, ellipsoid } from './geometry.js'
 import { stigma } from './stigma.js'
 import { filamentBed } from './filaments.js'
 import { petalMaterial } from './tissue.js'
-import { layout, waterPetal, sections, fold, vertex, trace, tension, ROWS, COLS } from './petals.js'
+import { layout, waterPetal, sections, refine, fold, vertex, trace, tension, ROWS, COLS } from './petals.js'
 
 const color = (v) => new T.Color(v)
 const { sin, cos, PI } = Math
@@ -25,6 +25,7 @@ function shelter(petals, rows, cols, attributes) {
     height = Math.ceil(rows / 3) + 1
   const samples = petals.length * height * width
   const light = new Float32Array(4 * samples)
+  const paths = new Float32Array(2 * samples)
   const data = new Uint8Array(8 * samples)
   const exchange = new T.DataTexture(data, width, 2 * height * petals.length)
   exchange.minFilter = exchange.magFilter = T.LinearFilter
@@ -32,7 +33,7 @@ function shelter(petals, rows, cols, attributes) {
   const pairs = []
   const offsets = Array.from({ length: width }, (_, i) => Math.round((i * cols) / (width - 1)))
   for (const [id, blade] of petals.entries()) {
-    for (const neighbour of petals) {
+    for (const [other, neighbour] of petals.entries()) {
       if (Math.abs(neighbour.j - blade.j) !== 1 || cos(blade.a - neighbour.a) < 0.67) continue
       for (let row = 0; row < height; row++) {
         const i = Math.round((row * rows) / (height - 1))
@@ -40,10 +41,15 @@ function shelter(petals, rows, cols, attributes) {
         if (j > rows + 3) break
         const a = blade.lines[i].k,
           b = neighbour.lines[Math.min(rows, j)].k + half
-        pairs.push({ a, b, inside: neighbour.j > blade.j, base: 4 * width * (row + id * height) })
+        const upstream = width * (Math.min(height - 1, Math.round((j * (height - 1)) / rows)) + other * height)
+        pairs.push({ a, b, inside: neighbour.j > blade.j, base: 4 * width * (row + id * height), upstream })
       }
     }
   }
+  // Sweep inward from the sepals and outward from the flower centre.
+  // Each incident path contains only sheets *before* this one, without
+  // feeding the receiver's own previous-frame shadow back into the bud.
+  const ordered = pairs.filter((p) => !p.inside).concat(pairs.filter((p) => p.inside).reverse())
   const center = V(),
     right = V(),
     left = V(),
@@ -51,8 +57,9 @@ function shelter(petals, rows, cols, attributes) {
     face = V()
   function shade() {
     light.fill(0)
+    paths.fill(0)
     data.fill(0, light.length)
-    for (const { a, b, inside, base } of pairs) {
+    for (const { a, b, inside, base, upstream } of ordered) {
       center.fromArray(xyz, 3 * b)
       right.fromArray(xyz, 3 * (b + half)).sub(center)
       left.fromArray(xyz, 3 * (b - half)).sub(center)
@@ -85,11 +92,26 @@ function shelter(petals, rows, cols, attributes) {
         light[index + 1] += weight * pigment[3 * site + 1]
         light[index + 2] += weight * pigment[3 * site + 2]
         light[index + 3] += weight * thickness
+        const side = inside ? samples : 0
+        const sample = 0.5 * (1 + offset) * (width - 1)
+        const cell = Math.min(width - 2, Math.floor(sample))
+        const from = upstream + side + cell
+        const behind = mix(paths[from], paths[from + 1], sample - cell)
+        paths[side + index / 4] += weight * (thickness + 0.79 * Math.min(behind, 4))
       }
     }
     // The first half packs colour and thickness at 64 levels per unit.
-    // The second holds the peak shelter from a blade on the inside.
+    // The second holds contact, optical depth from either face and
+    // available diffuse light, in that order.
     for (let i = 0; i < light.length; i++) data[i] = Math.min(255, light[i] * 64 + 0.5)
+    for (let i = 0; i < samples; i++) {
+      const k = light.length + i * 4
+      const outer = paths[i],
+        inner = paths[i + samples]
+      data[k + 1] = Math.min(255, outer * 64 + 0.5)
+      data[k + 2] = Math.min(255, inner * 64 + 0.5)
+      data[k + 3] = 127.5 * (Math.exp(-0.93 * outer) + Math.exp(-0.93 * inner)) + 0.5
+    }
     exchange.needsUpdate = true
   }
   return { shade, exchange }
@@ -98,21 +120,30 @@ function shelter(petals, rows, cols, attributes) {
 // Longitudinal and transverse differences give a smooth normal without
 // accumulating six triangle contributions at every dynamic vertex.
 function bladeNormals(lines, cols, xyz, normals) {
-  const along = V(),
-    side = V(),
-    point = V()
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
     const left = line.k,
       right = left + cols
-    const previous = line.v === 0 ? 0 : cols + 1
-    const next = line.v === 1 ? 0 : cols + 1
+    const previous = (lines[i - 1] ?? line).k - left
+    const next = (lines[i + 1] ?? line).k - left
     for (let k = left; k <= right; k++) {
-      along.fromArray(xyz, 3 * (k + next)).sub(point.fromArray(xyz, 3 * (k - previous)))
-      side.fromArray(xyz, 3 * Math.min(right, k + 1)).sub(point.fromArray(xyz, 3 * Math.max(left, k - 1)))
-      along
-        .cross(side)
-        .normalize()
-        .toArray(normals, 3 * k)
+      const a = 3 * (k + previous),
+        b = 3 * (k + next)
+      const c = 3 * Math.max(left, k - 1),
+        d = 3 * Math.min(right, k + 1)
+      const ax = xyz[b] - xyz[a],
+        ay = xyz[b + 1] - xyz[a + 1],
+        az = xyz[b + 2] - xyz[a + 2]
+      const sx = xyz[d] - xyz[c],
+        sy = xyz[d + 1] - xyz[c + 1],
+        sz = xyz[d + 2] - xyz[c + 2]
+      const x = ay * sz - az * sy,
+        y = az * sx - ax * sz,
+        z = ax * sy - ay * sx
+      const inv = 1 / (Math.sqrt(x * x + y * y + z * z) || 1)
+      normals[3 * k] = x * inv
+      normals[3 * k + 1] = y * inv
+      normals[3 * k + 2] = z * inv
     }
   }
 }
@@ -121,7 +152,19 @@ function corolla(parent, silk, rng, second, dew) {
   const petals = layout(rng)
   const rows = second ? 32 : ROWS,
     cols = second ? 14 : COLS
-  const count = petals.length * (rows + 1) * (cols + 1)
+  // The original rows remain addressable by drops, metering and light
+  // exchange. Append just the extra rings required by curved silhouettes.
+  let count = petals.length * (rows + 1) * (cols + 1)
+  for (const [id, petal] of petals.entries()) {
+    petal.lines = sections(petal, rows)
+    for (const [i, line] of petal.lines.entries()) line.k = (id * (rows + 1) + i) * (cols + 1)
+    petal.skin = refine(petal, petal.lines)
+    for (const line of petal.skin)
+      if (line.k === undefined) {
+        line.k = count
+        count += cols + 1
+      }
+  }
   const geometry = new T.BufferGeometry()
   const positions = new Float32Array(count * 3)
   const normals = new Float32Array(count * 3)
@@ -133,10 +176,8 @@ function corolla(parent, silk, rng, second, dew) {
   const striae = new Float32Array(count),
     pleats = new Float32Array(count),
     transverse = new Float32Array(count)
-  let k = 0
   for (const [id, petal] of petals.entries()) {
     const { j, phase, tint } = petal
-    petal.lines = sections(petal, rows)
     const sepal = j === 0
     const density = (sepal ? 1.56 : 1.04) + 0.14 * cos(phase * 2 + petal.a)
     const warmth = sin(phase * 3 + petal.a)
@@ -144,10 +185,10 @@ function corolla(parent, silk, rng, second, dew) {
     const middle = color(sepal ? 0xde744b : j === 1 ? 0xf2ede4 : 0xfff8e4)
     const tip = color(sepal ? 0xf5b191 : 0xfdfcff)
     if (sepal) middle.lerp(color(0x99302f), tint)
-    for (const line of petal.lines) {
+    for (const [i, line] of petal.skin.entries()) {
       const { v, s } = line
-      line.k = k
-      for (let c = 0; c <= cols; c++, k++) {
+      for (let c = 0; c <= cols; c++) {
+        const k = line.k + c
         const u = c / cols,
           x = u * 2 - 1,
           edge = Math.abs(x)
@@ -181,7 +222,7 @@ function corolla(parent, silk, rng, second, dew) {
         col.b *= 1 - 0.055 * warmth
         col.toArray(colors, k * 3)
         if (c < cols && v < 1) {
-          const next = k + cols + 1
+          const next = petal.skin[i + 1].k + c
           indices.push(k, next, k + 1, next, next + 1, k + 1)
         }
       }
@@ -211,12 +252,13 @@ function corolla(parent, silk, rng, second, dew) {
       trace(canopy.petals[i], age, flex, p.lines, (_, l, row) => {
         const pressed = l.s * pressure
         for (let k = l.k; k <= l.k + cols; k++) {
-          vertex(row, transverse[k], striae[k], point, pleats[k]).toArray(positions, k * 3)
+          const taut = tension(row, transverse[k])
+          vertex(row, transverse[k], striae[k], point, pleats[k], taut).toArray(positions, k * 3)
           tissue[4 * k + 1] = pressed
-          tissue[4 * k + 3] = tension(row, transverse[k])
+          tissue[4 * k + 3] = taut
         }
       })
-      bladeNormals(p.lines, cols, positions, normals)
+      bladeNormals(p.skin, cols, positions, normals)
     }
     shade()
     geometry.attributes.tissue.needsUpdate = true

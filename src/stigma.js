@@ -148,6 +148,7 @@ function secretionFilm(core, tips, dew) {
 
 function secretion(silk, dew, cells) {
   const material = new T.MeshStandardMaterial({
+    vertexColors: cells,
     color: cells ? 0xffe8a0 : 0xffedae,
     roughness: cells ? 0.23 : 0.44,
     emissive: cells ? 0x724717 : 0x463314,
@@ -162,6 +163,13 @@ function secretion(silk, dew, cells) {
       #include <normal_fragment_maps>
       float film=texture2D(map,vMapUv*vec2(.65,1.3)).g;
       roughnessFactor=clamp(roughnessFactor+.41*(.53-film),.13,.58);
+      #ifdef USE_INSTANCING_COLOR
+        // The base shares the matte cuticle of the branch. The receptive
+        // shoulder, where liquid bridges form, holds a smooth wet film.
+        float moist=smoothstep(.26,.82,vMapUv.y+.13*(film-.5));
+        roughnessFactor=mix(.51,roughnessFactor*.83,moist);
+        totalEmissiveRadiance*=.37+.62*moist;
+      #endif
       float grazingAngle=1.-abs(dot(normal,normalize(vViewPosition)));
       diffuseColor.rgb *= mix(vec3(.9,.93,.73),vec3(1.27,1.09,1.14),film);
       totalEmissiveRadiance *= .78+1.65*grazingAngle;
@@ -170,6 +178,35 @@ function secretion(silk, dew, cells) {
     dew.wet(shader)
   }
   return material
+}
+
+// Flared feet overlap beneath the secretion. The stem narrows and the
+// crown turns away from the axis before ending in a slightly dented dome.
+function papillaShape(close) {
+  const profile = [
+    [-1.08, 0.78],
+    [-0.71, 1.19],
+    [-0.49, 1.07],
+    [-0.13, 0.72],
+    [0.23, 0.69],
+    [0.52, 0.86],
+    [0.74, 0.8],
+    [0.92, 0.56],
+    [1, 0.27],
+    [0.973, 0],
+  ]
+  const tint = []
+  const shape = surface(profile.length - 1, close ? 13 : 7, (u, v) => {
+    const [y, r] = profile[Math.round(v * (profile.length - 1))]
+    const a = TAU * u
+    const lip = r * (0.073 * sin(3 * a + 3 * v) + 0.039 * cos(5 * a - 4 * v))
+    const width = r + lip
+    const crown = smooth(0.05, 0.78, v)
+    tint.push(0.65 + 0.47 * crown + lip, 0.78 + 0.26 * crown, 0.68 + 0.43 * crown)
+    return V(width * cos(a) + 0.19 * (1 - y * y) * y, y + lip * 0.69, -width * sin(a))
+  })
+  shape.setAttribute('color', new T.Float32BufferAttribute(tint, 3))
+  return shape
 }
 
 // A shallow receptive furrow runs between fleshy margins. Sweep a
@@ -235,36 +272,45 @@ export function stigma(core, rng, second, silk, dew) {
   const ends = instances(core, material, 12, new T.SphereGeometry(1, 36, 24))
   const fine = random(second ? 36 : 91)
   const active = second ? 492 : 0
-  const shape = new T.SphereGeometry(1, second ? 12 : 7, second ? 8 : 5)
-  const shell = shape.attributes.position
-  for (let i = 0; i < shell.count; i++) {
-    const y = shell.getY(i),
-      width = 0.84 + 0.24 * y
-    shell.setXYZ(i, shell.getX(i) * width + 0.094 * y * y, y, shell.getZ(i) * width)
-  }
-  shape.computeVertexNormals()
+  const shape = papillaShape(second)
   const hairs = instances(core, secretion(silk, dew, true), 12 * 117 + active, shape, false)
   hairs.name = 'Stigma papillae'
   hairs.layers.enable(MICRO_CASTERS)
   const tips = []
   const tint = new T.Color()
+  const pose = new T.Quaternion(),
+    twist = new T.Quaternion()
+  function place(i, pos, r, h, depth, normal, angle, color) {
+    pose.setFromUnitVectors(Y, normal).multiply(twist.setFromAxisAngle(Y, angle))
+    instance(hairs, i, pos, r, h, depth, pose, color)
+  }
   let k = 0
   function papilla(root, axis, receptive) {
-    const r = (0.0062 + fine() * 0.0078) * (receptive ? 1 : 0.75)
-    const h = (0.0059 + 0.0107 * fine()) * (receptive ? 1.3 : 0.8)
+    // Neighbouring cells share the direction and vigour of a patch of
+    // growing tissue. Smaller variations remain individual to the cell.
+    const a = 31 * root.x - 18 * root.y + 11 * root.z
+    const b = 32 * root.z + 21 * root.y + sin(a)
+    const patch = sin(a) * cos(b)
+    const r = (0.0066 + fine() * 0.008) * (receptive ? 1 : 0.75) * (1 - 0.17 * patch)
+    const h = (0.0058 + 0.0107 * fine()) * (receptive ? 1.28 : 0.8) * (1 + 0.31 * patch)
+    const depth = r * (0.85 + 0.24 * sin(2 * a + b))
     const normal = axis
       .clone()
-      .add(V(fine() - 0.5, fine() - 0.5, fine() - 0.5).multiplyScalar(0.46))
+      .addScaledVector(V(cos(a), sin(b), sin(a + b)), 0.32)
+      .add(V(fine() - 0.5, fine() - 0.5, fine() - 0.5).multiplyScalar(0.52))
       .normalize()
     const pos = root.clone().addScaledVector(normal, h * 0.66)
-    tint.setRGB(0.91 + 0.36 * fine(), 0.74 + 0.37 * fine(), 0.39 + 0.56 * fine())
-    instance(hairs, k++, pos, r, h, r, normal, tint)
+    const angle = a + b + 0.57 * k
+    tint.setRGB(0.91 + 0.36 * fine() + 0.13 * patch, 0.74 + 0.37 * fine(), 0.39 + 0.56 * fine() - 0.14 * patch)
+    place(k++, pos, r, h, depth, normal, angle, tint)
     if (receptive)
       tips.push({
         root,
         normal,
         r,
         h,
+        depth,
+        angle,
         free: pos.addScaledVector(normal, h),
         cap: root.clone().addScaledVector(normal, 1.02 * h),
         bend: 0,
@@ -291,7 +337,8 @@ export function stigma(core, rng, second, silk, dew) {
       const r = Math.sqrt(1 - y * y)
       const dir = V(r * cos(angle), y, r * sin(angle))
       // Perturb the attachment sites as a group without detaching any root.
-      dir.addScaledVector(V(sin(7 * y + angle), sin(2.1 * angle), cos(5 * y - angle)), 0.054).normalize()
+      const drift = V(sin(6 * dir.z + 3 * y), cos(7 * dir.x - 4 * dir.z), sin(5 * y + 4 * dir.x))
+      dir.addScaledVector(drift, 0.095).normalize()
       const root = dir.clone().multiply(radius).applyQuaternion(orient).add(end)
       papilla(root, dir.divide(radius).applyQuaternion(orient).normalize(), receptive)
     }
@@ -357,7 +404,7 @@ export function stigma(core, rng, second, silk, dew) {
       const h = b.h * (1 - 0.58 * bend)
       point.copy(b.root).addScaledVector(axis, h * 0.66)
       b.cap.copy(b.root).addScaledVector(axis, h * 1.02)
-      instance(hairs, i, point, b.r, h, b.r, axis)
+      place(i, point, b.r, h, b.depth, axis, b.angle)
       hairs.instanceMatrix.needsUpdate = true
     }
     film.spread(contacts)

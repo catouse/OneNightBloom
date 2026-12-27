@@ -59,8 +59,8 @@ export function lighting(scene, field, canopy) {
   shadow.camera.updateProjectionMatrix()
   shadow.normalBias = 0.031
   shadow.bias = -0.00029
-  shadow.radius = 5.9
-  shadow.intensity = 0.83
+  shadow.radius = 6.5
+  shadow.intensity = 0.89
   const rim = new T.DirectionalLight(0x99dcff, 2.82)
   // A second light-space depth map lets the backlight pass between filaments.
   rim.target.position.set(2, -1, -5)
@@ -71,16 +71,22 @@ export function lighting(scene, field, canopy) {
   rim.shadow.camera.updateProjectionMatrix()
   rim.shadow.normalBias = 0.023
   rim.shadow.bias = -0.00032
-  rim.shadow.radius = 4.2
-  rim.shadow.intensity = 0.74
+  rim.shadow.radius = 4.9
+  rim.shadow.intensity = 0.78
+  // Project one centimetre of separation into each light's depth map.
+  // The spot's perspective divide is evaluated per receiver in the shader.
+  const { near, far } = shadow.camera
+  field.shadowDepth.value.set((near * far) / (far - near), 1 / (rim.shadow.camera.far - rim.shadow.camera.near))
   const fill = new T.HemisphereLight(0xadcfff, 0x8aa882, 0.84)
   const reflector = new T.DirectionalLight(0xffbd81, 0.45)
   reflector.position.copy(field.lampDir.value)
   scene.add(rim, rim.target, key, key.target, fill, reflector)
-  const cool = new T.Color(0xbfdcff),
+  const cool = new T.Color(0xc9e2ff),
     warm = new T.Color(0xffc78d)
   const blue = new T.Color(0xaacdff),
     amber = new T.Color(0xffe0b4)
+  const chlorophyll = new T.Color(0x93c58a),
+    gold = new T.Color(0xffad52)
   const forward = V()
   return (camera, env, t) => {
     const uniforms = sky.material.uniforms
@@ -94,15 +100,28 @@ export function lighting(scene, field, canopy) {
     key.target.position.set(-1.8 + drift, 0.43 * Math.cos(0.57 * t), -3.5 + 0.63 * drift + 0.82 * env.gust)
     key.position.copy(key.target.position).addScaledVector(field.moonDir.value, 104)
     key.color.copy(cool).lerp(warm, env.sunset)
-    key.intensity = 1.89 + 4.01 * env.brightness
-    reflector.intensity = 0.14 + 1.63 * env.lamp
+    key.intensity = 1.78 + 3.9 * env.brightness
+    reflector.intensity = 0.08 + 1.46 * env.lamp
     fill.color.copy(blue).lerp(amber, env.sunset)
-    fill.intensity = 0.46 + env.brightness * 0.69
+    fill.intensity = 0.4 + env.brightness * 0.64
     rim.color.copy(blue).lerp(warm, env.sunset * 0.66)
-    rim.intensity = 2.21 - 0.86 * env.sunset
+    rim.intensity = 2.58 - 0.98 * env.sunset
     field.moon.value.copy(key.color).multiplyScalar(key.intensity)
     field.rimGlow.value.copy(rim.color).multiplyScalar(rim.intensity)
     field.lantern.value.copy(reflector.color).multiplyScalar(reflector.intensity)
+    field.foliage.value
+      .copy(field.moon.value)
+      .add(field.lantern.value)
+      .lerp(field.rimGlow.value, 0.27)
+      .multiply(chlorophyll)
+      .multiplyScalar(0.093)
+    field.throat.value
+      .copy(field.moon.value)
+      .lerp(field.lantern.value, 0.68)
+      .lerp(field.rimGlow.value, 0.15)
+      .multiply(gold)
+      .multiplyScalar(0.7)
+    fill.groundColor.copy(field.foliage.value).multiplyScalar(2.2)
   }
 }
 

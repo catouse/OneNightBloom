@@ -312,6 +312,41 @@ test('changing the followed grain preserves each grain’s tint and pose', () =>
   assert.ok(marked.quaternion.equals(orientation))
 })
 
+test('each collapsed wall keeps its relief through selection, instancing and a change in scale', () => {
+  const scene = new T.Scene(),
+    night = new Night()
+  const draw = createPollen(scene, night.seed)
+  const w = night.seek(75.6 * FPS),
+    p = sample(w)
+  const [others, marked] = scene.children[0].children
+  const wall = marked.children[0]
+  draw(p, w, 0)
+  const first = wall.morphTargetInfluences.slice()
+  const attr = wall.geometry.attributes.position
+  const point = V(),
+    reference = V()
+  let dent = 0,
+    intact = 0
+  for (let i = 0; i < attr.count; i += 11) {
+    wall.getVertexPosition(i, point)
+    const loss = reference.fromBufferAttribute(attr, i).length() - point.length()
+    dent = Math.max(dent, loss)
+    if (Math.abs(loss) < 0.0001) intact++
+  }
+  assert.ok(dent > 0.075 && intact > 10)
+  assert.ok(others.material.bumpMap.image.data.some((v) => v > 200))
+  const distant = new T.PerspectiveCamera()
+  distant.position.copy(marked.position).add(V(0, 0, 53))
+  draw(p, w, 7, distant)
+  assert.notDeepEqual(wall.morphTargetInfluences, first)
+  const slot = { morphTargetInfluences: [] }
+  slot.morphTargetInfluences.length = first.length
+  others.getMorphAt(others.userData.grainIndices.indexOf(0), slot)
+  assert.deepEqual(slot.morphTargetInfluences, first.map(Math.fround))
+  draw(p, w, 0)
+  assert.deepEqual(wall.morphTargetInfluences, first)
+})
+
 test('nearby grains share a neck across a handoff until their surfaces separate', () => {
   const scene = new T.Scene(),
     night = new Night()
@@ -403,6 +438,14 @@ test('the canopy moves with wind while light and reflections stay in garden spac
   const pos = projector.position.clone()
   const sky = field.moon.value.clone()
   const warmth = field.lantern.value.clone()
+  const reflected = field.foliage.value.clone()
+  const heart = field.throat.value.clone()
+  assert.ok(reflected.g > reflected.r && heart.r > heart.g)
+  // Perspective depth varies as 1/distance. Orthographic depth is linear.
+  const rim = scene.children.find((o) => o.isDirectionalLight && o.castShadow)
+  const change = (camera, d) => (V(0, 0, -d - 1).project(camera).z - V(0, 0, -d).project(camera).z) * 0.5
+  assert.ok(Math.abs(change(projector.shadow.camera, 104) - field.shadowDepth.value.x / (104 * 105)) < 1e-8)
+  assert.ok(Math.abs(change(rim.shadow.camera, 39) - field.shadowDepth.value.y) < 1e-8)
   lens.position.set(5, 2, -4)
   lens.lookAt(V(0, 0, 0))
   light(lens, p.env, p.t)
@@ -411,10 +454,13 @@ test('the canopy moves with wind while light and reflections stay in garden spac
   light(lens, { ...p.env, wind: 1, gust: 1, lamp: 1 }, p.t)
   assert.ok(pos.distanceTo(projector.position) > 1)
   assert.ok(field.lantern.value.r > warmth.r)
+  assert.ok(field.throat.value.r > heart.r && field.foliage.value.g > reflected.g)
   const beam = projector.position.clone().sub(projector.target.position).normalize()
   assert.ok(beam.distanceTo(field.moonDir.value) < 1e-8)
   light(lens, p.env, p.t)
   assert.deepEqual(pos, projector.position)
+  assert.deepEqual(field.throat.value, heart)
+  assert.deepEqual(field.foliage.value, reflected)
 })
 
 function visit() {
@@ -433,6 +479,43 @@ function visit() {
   }
   return { at, flowers, moth, night }
 }
+
+test('tapered undercoat interleaves with guard hairs and the stigma has flared, unequal cells', () => {
+  const { moth, flowers } = visit()
+  const { fibre } = moth.group.getObjectByName('Guard hairs').geometry.attributes
+  const radii = [[], []]
+  for (let k = 0; k < fibre.count; k += shaftVertices) {
+    const soft = Number(fibre.getX(k) > 0.3)
+    radii[soft].push(fibre.getY(k))
+    let previous = Infinity
+    for (let j = k; j < k + shaftVertices; j += 4) {
+      assert.ok(fibre.getY(j) < previous)
+      previous = fibre.getY(j)
+    }
+    assert.equal(previous, 0)
+  }
+  const average = (a) => a.reduce((sum, r) => sum + r, 0) / a.length
+  assert.ok(radii.every((a) => a.length > 0))
+  assert.ok(average(radii[1]) < 0.62 * average(radii[0]))
+  const cells = flowers[1].core.getObjectByName('Stigma papillae')
+  const { position, uv } = cells.geometry.attributes
+  let base = 0,
+    neck = 0
+  for (let j = 0; j < position.count; j++) {
+    const radius = Math.hypot(position.getX(j), position.getZ(j))
+    if (uv.getY(j) < 0.3) base = Math.max(radius, base)
+    else if (uv.getY(j) < 0.49) neck = Math.max(radius, neck)
+  }
+  assert.ok(base > 1.24 * neck)
+  const matrix = new T.Matrix4(),
+    scale = V()
+  const ratios = Array.from({ length: cells.count }, (_, i) => {
+    cells.getMatrixAt(i, matrix)
+    scale.setFromMatrixScale(matrix)
+    return scale.z / scale.x
+  })
+  assert.ok(Math.max(...ratios) - Math.min(...ratios) > 0.35)
+})
 
 test('the proboscis pays out from the base and retracts continuously, including an aborted approach', () => {
   const { night, moth, at } = visit()

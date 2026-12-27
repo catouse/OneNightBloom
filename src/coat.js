@@ -18,7 +18,7 @@ import { residue } from './pollenkitt.js'
 const organs = [ANTHER.clone().sub(ANTHER_OFFSET), STIGMA.clone().sub(STIGMA_OFFSET)]
 // Put most of the arc length samples where a loaded hair curls round the
 // exine. Each cross section is an ellipse with two independent terminal tips.
-const lengths = [0, 0.275, 0.49, 0.605, 0.672, 0.728, 0.78, 0.865, 0.94, 1]
+const lengths = [0, 0.137, 0.275, 0.49, 0.605, 0.672, 0.728, 0.78, 0.865, 0.94, 1]
 export const shaftVertices = (lengths.length - 1) * 4 + 2
 const weights = lengths.map((t) => t ** 1.43)
 
@@ -26,6 +26,7 @@ const weights = lengths.map((t) => t ** 1.43)
 // by contact time makes the same follicles carry a grain after a seek.
 function follicles(hairs) {
   const bound = Array(hairs.length).fill(null)
+  const guards = hairs.flatMap((h, i) => (h.down ? [] : [i]))
   const scores = new Float32Array(4),
     best = new Int32Array(4)
   const delta = V()
@@ -36,7 +37,7 @@ function follicles(hairs) {
     for (const grain of taken) {
       scores.fill(Infinity)
       best.fill(-1)
-      for (let i = 0; i < hairs.length; i++) {
+      for (const i of guards) {
         if (bound[i]) continue
         const h = hairs[i]
         delta.subVectors(h.tip, grain.socket)
@@ -56,6 +57,51 @@ function follicles(hairs) {
   }
 }
 
+// Light scattered through the distal part of a fibre depends on the
+// obscured source and the viewing angle. Keep the roots dark and matte.
+function silkLight(shader, sensor) {
+  shader.uniforms.sensor = { value: sensor }
+  shader.vertexShader =
+    'uniform vec2 sensor; attribute vec2 fibre; varying float vFine, vCoverage;\n' +
+    shader.vertexShader.replace(
+      '#include <project_vertex>',
+      /* glsl */ `
+      #include <project_vertex>
+      vFine=fibre.x;
+      // Integrate tips below the pixel pitch over a narrow footprint.
+      // Only expand their image on the sensor. Contact and shadow
+      // geometry continue to use the true taper.
+      float pixel=2.*abs(mvPosition.z)/max(1.,sensor.y*projectionMatrix[1][1]);
+      float halfWidth=fibre.y/max(1.e-8,pixel);
+      float closeUp=1.-smoothstep(1.9,4.3,-mvPosition.z);
+      float pad=closeUp*max(0.,.72-halfWidth);
+      if(fibre.y>0.)gl_Position.xy+=pixel*pad*normalize(transformedNormal).xy*
+        vec2(projectionMatrix[0][0],projectionMatrix[1][1]);
+      vCoverage=1.-pad*1.24;
+    `
+    )
+  const direct = T.ShaderChunk.lights_fragment_begin.replaceAll(
+    'RE_Direct( directLight,',
+    /* glsl */ `{
+      float back=max(0., -dot(geometryViewDir,directLight.direction));
+      float through=max(0., -dot(normal,directLight.direction));
+      glow+=directLight.color*(.089*through+.23*back*back*back);
+    }
+    RE_Direct( directLight,`
+  )
+  shader.fragmentShader =
+    'varying float vFine, vCoverage;\n' +
+    shader.fragmentShader.replace('#include <lights_fragment_begin>', 'vec3 glow=vec3(0.);\n' + direct).replace(
+      '#include <opaque_fragment>',
+      /* glsl */ `
+      float edge=1.-abs(dot(normal,normalize(vViewPosition)));
+      outgoingLight+=glow*sqrt(diffuseColor.rgb)*vFine*(.4+.6*edge);
+      diffuseColor.a*=vCoverage;
+      #include <opaque_fragment>
+    `
+    )
+}
+
 // Only the ventral patch needs flexible shafts. The root never moves on the
 // thorax, and pressure bends the distal part more than the anchored base.
 export function coat(parent, hairs, material) {
@@ -63,37 +109,40 @@ export function coat(parent, hairs, material) {
   const rest = new Float32Array(hairs.length * shaftVertices * 3)
   const normals = new Float32Array(rest.length)
   const colors = new Float32Array(rest.length)
+  const fibre = new T.BufferAttribute(new Float32Array((rest.length / 3) * 2), 2)
   const indices = []
   const rng = random(517)
   const point = V(),
     tangent = V(),
     wide = V(),
     narrow = V()
-  hairs.forEach(({ root, n, tip, width, col }, i) => {
+  hairs.forEach(({ root, n, tip, width, col, down }, i) => {
     // A swept guard hair has its own twist and a slightly chipped or split
     // margin. The long tine always ends at the simulated point of contact.
     tangent.subVectors(tip, root).normalize()
     wide.copy(width).projectOnPlane(tangent).normalize()
     narrow.crossVectors(tangent, wide)
     const base = i * shaftVertices
-    const split = rng() < 0.32
-    const twist = (rng() - 0.5) * 1.4
-    const bow = (rng() - 0.5) * 0.019
+    const split = rng() < 0.32 && !down
+    const twist = (rng() - 0.5) * (down ? 2.3 : 1.4)
+    const bow = (rng() - 0.5) * (down ? 0.037 : 0.019)
     const lift = 0.002 + rng() * 0.009
     const worn = 0.67 + 0.47 * rng()
     const fork = base + shaftVertices - 2
     const end = fork + 1
     lengths.forEach((t, j) => {
       const k = base + 4 * j
+      const fine = (down ? 0.37 : 0.12) + t * 0.83
       if (t === 1) {
         tip.toArray(rest, end * 3)
         point.copy(tip)
         if (split) {
-          point.lerp(root, 0.004 + 0.019 * rng()).addScaledVector(narrow, (0.77 + 1.26 * rng()) * width.length())
+          point.lerp(root, 0.004 + 0.019 * rng()).addScaledVector(narrow, (0.38 + 0.74 * rng()) * width.length())
           indices.push(k - 4, k - 2, fork, k - 2, k - 4, end)
         }
         point.toArray(rest, fork * 3)
         for (const dest of [fork, end]) {
+          fibre.setXY(dest, fine, 0)
           point
             .copy(tangent)
             .addScaledVector(n, 0.29)
@@ -113,8 +162,9 @@ export function coat(parent, hairs, material) {
         .lerp(tip, t)
         .addScaledVector(n, lift * Math.sin(t * Math.PI))
         .addScaledVector(wide, bow * Math.sin(t * Math.PI) * (1.4 - t))
-      const radius = width.length() * (0.95 + 0.27 * (worn - 0.8)) * (1 - t ** 3.4) ** 0.79
+      const radius = width.length() * (0.73 + 0.34 * (worn - 0.8)) * (1 - t ** 1.86) ** 1.12
       for (let side = 0; side < 4; side++) {
+        fibre.setXY(k + side, fine, radius * (side % 2 ? 0.62 : 1))
         const axis = side % 2 ? narrow : wide
         const sign = side < 2 ? 1 : -1
         const offset = (k + side) * 3
@@ -140,12 +190,17 @@ export function coat(parent, hairs, material) {
   geometry.setAttribute('normal', normal)
   const tint = new T.BufferAttribute(colors.slice(), 3).setUsage(T.DynamicDrawUsage)
   geometry.setAttribute('color', tint)
+  geometry.setAttribute('fibre', fibre)
   geometry.computeBoundingSphere()
   geometry.boundingSphere.radius += 0.16
   const shaft = material.clone()
   shaft.side = T.DoubleSide
-  shaft.roughness = 0.62
-  shaft.emissive.set(0x392714)
+  shaft.roughness = 0.71
+  shaft.emissive.set(0x2e2013)
+  const sensor = new T.Vector2()
+  shaft.transparent = shaft.forceSinglePass = true
+  shaft.onBeforeRender = (renderer) => renderer.getDrawingBufferSize(sensor)
+  shaft.onBeforeCompile = (shader) => silkLight(shader, sensor)
   const tuft = mesh(parent, geometry, shaft, false)
   tuft.name = 'Guard hairs'
   tuft.layers.enable(MICRO_CASTERS)
@@ -160,6 +215,8 @@ export function coat(parent, hairs, material) {
   const bind = follicles(hairs)
   const stained = new Uint8Array(hairs.length)
   const curled = new Uint8Array(hairs.length)
+  const deflected = new Uint8Array(hairs.length)
+  const patch = new T.Box3()
   const rotation = new T.Quaternion()
   const turn = new T.Quaternion()
   const curve = lengths.map(() => V())
@@ -254,11 +311,20 @@ export function coat(parent, hairs, material) {
     if (!touching && !attached.length && !deformed && !loaded) return
     deformed = touching || attached.length > 0 || loaded
     const bindings = bind(w.pollen, approaching)
+    // Most of the down lies outside the loaded patch. Only test those
+    // tips close enough to meet a grain, including the lateral splay.
+    patch.makeEmpty()
+    for (const g of attached) {
+      const reach = g.radius * 2.9 + 0.041
+      patch.expandByPoint(point.copy(g.local).addScalar(reach))
+      patch.expandByPoint(point.copy(g.local).addScalar(-reach))
+    }
     dust.count = 0
     const align = f.q.clone().invert().multiply(m.q)
     const scale = f.scale * f.core
     if (!i) align.premultiply(antherBasis)
-    let changedNormals = false
+    let changedNormals = false,
+      changedPositions = false
     for (let h = 0; h < hairs.length; h++) {
       const { root, tip, n } = hairs[h]
       bent.copy(tip)
@@ -275,23 +341,24 @@ export function coat(parent, hairs, material) {
       // The same geometry relaxes as the grain rolls away or changes host.
       let compression = 0
       splay.set(0, 0, 0)
-      for (const g of attached) {
-        delta.subVectors(bent, g.local)
-        const r = g.radius,
-          reach = r * 2.9 + 0.041,
-          d2 = delta.lengthSq()
-        if (d2 >= reach * reach) continue
-        // Use the inward hemisphere as a stop. Adjacent fibres deflect
-        // together, spreading the load over a wider patch than the grain.
-        const height = delta.dot(n)
-        const lateral = Math.max(0, d2 - height * height)
-        const cap = Math.sqrt(Math.max(0, r * r - lateral))
-        const force =
-          smooth(reach * reach, 2.15 * r * r, lateral) * smooth(reach * reach, 0.47 * reach * reach, d2)
-        compression = Math.max(compression, (height + cap) * force)
-        if (lateral > 1e-8)
-          splay.addScaledVector(delta.addScaledVector(n, -height), (0.46 * r * force) / Math.sqrt(lateral))
-      }
+      if (patch.containsPoint(bent))
+        for (const g of attached) {
+          delta.subVectors(bent, g.local)
+          const r = g.radius,
+            reach = r * 2.9 + 0.041,
+            d2 = delta.lengthSq()
+          if (d2 >= reach * reach) continue
+          // Use the inward hemisphere as a stop. Adjacent fibres deflect
+          // together, spreading the load over a wider patch than the grain.
+          const height = delta.dot(n)
+          const lateral = Math.max(0, d2 - height * height)
+          const cap = Math.sqrt(Math.max(0, r * r - lateral))
+          const force =
+            smooth(reach * reach, 2.15 * r * r, lateral) * smooth(reach * reach, 0.47 * reach * reach, d2)
+          compression = Math.max(compression, (height + cap) * force)
+          if (lateral > 1e-8)
+            splay.addScaledVector(delta.addScaledVector(n, -height), (0.46 * r * force) / Math.sqrt(lateral))
+        }
       bent.addScaledVector(n, -compression).add(splay.clampLength(0, 0.025))
       // The shorter undercoat stops a compressed shaft from folding back
       // through its own root when the thorax presses into the flower.
@@ -336,10 +403,11 @@ export function coat(parent, hairs, material) {
         tint.needsUpdate = true
       }
       delta.subVectors(bent, tip)
+      const moved = load > 0 || delta.lengthSq() > 0
       if (load) {
         wrap(h, grain.shed ?? grain.local, grain.radius, arc, load)
         changedNormals = true
-      } else {
+      } else if (moved || deflected[h]) {
         const offset = h * shaftVertices * 3
         if (curled[h]) {
           normal.array.set(normals.subarray(offset, offset + shaftVertices * 3), offset)
@@ -354,6 +422,8 @@ export function coat(parent, hairs, material) {
           position.array[k + 2] = rest[k + 2] + delta.z * amount
         }
       }
+      if (moved || deflected[h]) changedPositions = true
+      deflected[h] = Number(moved)
       if (stain) {
         // Attach flakes to a vertex of the recovering shaft, not the
         // empty socket in which the grain used to sit.
@@ -366,7 +436,7 @@ export function coat(parent, hairs, material) {
     }
     dust.instanceMatrix.needsUpdate = true
     dust.boundingSphere = null
-    position.needsUpdate = true
+    if (changedPositions) position.needsUpdate = true
     if (changedNormals) normal.needsUpdate = true
   }
 }

@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Raycaster, Scene, Texture } from 'three'
 import { FPS, Night, V, inFlower, onMoth, sample, tick } from '../src/simulation.js'
-import { ROWS, COLS, sections, trace, fold, vertex, neckLift } from '../src/petals.js'
+import { ROWS, COLS, sections, refine, trace, fold, vertex, neckLift } from '../src/petals.js'
 import { createFlower } from '../src/flower.js'
 import { bladePose, leafPhase, receiver } from '../src/blade.js'
 import { dewPass } from '../src/droplets.js'
@@ -116,6 +116,34 @@ test('neighbouring whorls exchange coloured light as they open and restore it on
   read(50).forEach((opticalDepth, i) => assert.ok(opticalDepth > 0 && opticalDepth < bud[i]))
   assert.deepEqual(read(14), bud)
   assert.deepEqual(data, a)
+})
+
+test('optical depth accumulates through successive sheets from each open face', () => {
+  const night = new Night(),
+    silk = new Texture()
+  const f = createFlower(new Scene(), { silk, pollen: silk }, false, night.seed, { reserve() {}, put() {} })
+  const { data } = f.petals.exchange.image
+  const samples = data.length / 8
+  function exposure(t) {
+    f.update(sample(night.seek(t * FPS)).flowers[0])
+    let multiple = 0,
+      light = 0
+    for (let i = 0; i < samples; i++) {
+      const j = (samples + i) * 4
+      const outside = data[j + 1],
+        inside = data[j + 2]
+      const blade = Math.floor((i * 41) / samples)
+      if (blade < 13) assert.equal(outside, 0)
+      if (blade >= 33) assert.equal(inside, 0)
+      if (outside + inside > data[4 * i + 3] + 15) multiple++
+      light += data[j + 3]
+    }
+    return { multiple, light }
+  }
+  const bud = exposure(14),
+    bloom = exposure(50)
+  assert.ok(bud.multiple > bloom.multiple && bud.light < bloom.light)
+  assert.deepEqual(exposure(14), bud)
 })
 
 test('the bud releases adjacent petals and the blades recover after a gust', () => {
@@ -251,6 +279,62 @@ test('a jammed margin stores curvature, springs past rest and settles as the nec
     const tangent = V(row.sd * row.ca, row.sd * row.sa, row.cd)
     assert.ok(Math.abs(delta.dot(tangent)) > 0.12)
   })
+})
+
+test('curved margins gain detail without moving the original surface anchors', () => {
+  const petals = new Night().seek(33 * FPS).blooms[0].petals
+  let coarse = 0,
+    refined = 0
+  function bends(path) {
+    const spans = path.slice(1).map((p, i) => p.clone().sub(path[i]))
+    return spans.reduce((n, s, i) => n + (i && s.angleTo(spans[i - 1]) > 0.4 ? 1 : 0), 0)
+  }
+  for (const p of petals.filter((blade) => blade.j)) {
+    const rows = sections(p)
+    function rim(x) {
+      const path = new Map()
+      trace(p, 33, p.flex, rows, (_, l, row) => {
+        const { across, height, pleat } = fold(p, l, x)
+        if (l.v > 0.25) path.set(l, vertex(row, across, height, V(), pleat))
+      })
+      return path
+    }
+    const original = [rim(-1), rim(1)]
+    const fine = refine(p, rows)
+    assert.ok(fine.length > rows.length && fine.every((l, i) => !i || l.v > fine[i - 1].v))
+    for (const [i, x] of [-1, 1].entries()) {
+      const path = rim(x)
+      for (const [l, pt] of original[i]) assert.deepEqual(path.get(l), pt)
+      coarse += bends([...original[i].values()])
+      refined += bends([...path.values()])
+    }
+  }
+  assert.ok(refined < coarse)
+})
+
+test('seam compression and friction act on opposing edges and decay after separation', () => {
+  const night = new Night()
+  function loads(t) {
+    const petals = night.seek(t * FPS).blooms[0].petals
+    let bend = 0,
+      drag = 0
+    for (const p of petals) {
+      const peer = petals[p.neighbor]
+      for (const [i, m] of p.margin.entries()) {
+        const a = p.flank > 0 ? m : peer.margin[i]
+        const b = p.flank > 0 ? peer.margin[i] : m
+        assert.ok(Math.abs(a.right + b.left) < 1e-9)
+        assert.ok(Math.abs(a.rightDrag + b.leftDrag) < 1e-9)
+        bend += Math.abs(m.left)
+        drag += Math.abs(m.leftDrag)
+      }
+    }
+    return { bend, drag }
+  }
+  const active = loads(33)
+  assert.ok(active.bend > 1 && active.drag > 1)
+  assert.deepEqual(loads(78), { bend: 0, drag: 0 })
+  assert.deepEqual(loads(33), active)
 })
 
 test('a tucked seam releases in sections and leaves a local crease after the pressure has gone', () => {
@@ -395,8 +479,15 @@ test('the neck joins just the travelling drops and the meniscus follows the surf
   const airborne = draw(44.4).drops[0]
   assert.equal(airborne.place, 'air')
   assert.equal(creep.value.lengthSq(), 0)
-  const impact = draw(44.7).drops[0]
-  assert.equal(impact.place, 'leaf')
+  const landed = draw(44.7)
+  assert.equal(landed.drops[0].place, 'leaf')
+  // The free tip changes the launch tangent. Measure the spreading
+  // meniscus relative to impact while retaining the flight time window.
+  const contact = landed.impact / FPS
+  assert.ok(contact > 44.4 && contact <= 44.7)
+  draw(contact)
+  assert.equal(creep.value.w, 1)
+  draw(contact + 3 / FPS)
   assert.ok(creep.value.w > 0.7 && creepLevel.value < 0.43)
   draw(49)
   assert.ok(Math.abs(creep.value.w) < 0.00001)

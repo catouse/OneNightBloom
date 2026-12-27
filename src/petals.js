@@ -55,6 +55,8 @@ export function layout(rng) {
         reflex: 0.42 - shape(),
         foldAt: 0.41 + 0.43 * shape(),
         split: shape() < 0.19 ? 0.71 + 0.23 * shape() : -1,
+        droop: 0.26 + 0.74 * shape(),
+        skew: shape() * 2 - 1,
         start: start + lag,
         end: end + lag,
       })
@@ -101,52 +103,94 @@ function halfWidth(p, v, s) {
 
 // The mesh and moving contacts use the same longitudinal samples and surface folds.
 export function sections(p, rows = ROWS) {
-  return Array.from({ length: rows + 1 }, (_, i) => {
-    const v = i / rows
-    const s = Math.max(0.00004, sin(PI * v))
-    const half = halfWidth(p, v, s)
-    const distal = smooth(0.69, 1, v)
-    const wrinkle = (v - p.foldAt) / 0.16
-    const curl = p.curl * smooth(0.36, 0.71, v) * (0.5 + 0.5 * cos(15 * v - p.phase))
-    const openAngle =
-      p.inclination +
-      p.spread * (1 - (1 - v) ** 2) +
-      p.recurved * v ** 5 +
-      0.094 * sin(v * 10 + p.phase) +
-      p.hook * 3.7 * smooth(0.82, 1, v) +
-      (1.28 - p.recurved) * p.reflex * distal
-    const budAngle = (0.74 - 0.085 * p.j) * cos(PI * v) - 0.098 - (3 - p.j) * 0.019
-    return {
-      v,
-      s,
-      openAngle,
-      budAngle,
-      half,
-      curl,
-      sweep: 0.13 * sin(p.phase + v * 3.7) * v,
-      hook: p.hook * smooth(0.62, 1, v) + p.lean * (0.13 * distal + 0.07 * distal * distal),
-      shoulder: smooth(0.18, 0.62, v) * (1 - 0.62 * smooth(0.72, 1, v)),
-      arch: Math.exp(-wrinkle * wrinkle),
-      tip: distal,
-      basal: 1 - smooth(0.36, 0.6, v),
-      outer: smooth(0.6, 0.81, v),
-      nick: 0.098 * smooth(0.049, 0, Math.abs(p.notch - v)) + 0.18 * smooth(0.026, 0, Math.abs(p.split - v)),
+  return Array.from({ length: rows + 1 }, (_, i) => section(p, i / rows))
+}
+
+function section(p, v) {
+  const s = Math.max(0.00004, sin(PI * v))
+  const half = halfWidth(p, v, s)
+  const distal = smooth(0.69, 1, v)
+  const wrinkle = (v - p.foldAt) / 0.16
+  const curl = p.curl * smooth(0.36, 0.71, v) * (0.5 + 0.5 * cos(15 * v - p.phase))
+  const openAngle =
+    p.inclination +
+    p.spread * (1 - (1 - v) ** 2) +
+    p.recurved * v ** 5 +
+    0.094 * sin(v * 10 + p.phase) +
+    p.hook * 3.7 * smooth(0.82, 1, v) +
+    (1.28 - p.recurved) * p.reflex * distal
+  const budAngle = (0.74 - 0.085 * p.j) * cos(PI * v) - 0.098 - (3 - p.j) * 0.019
+  return {
+    v,
+    s,
+    openAngle,
+    budAngle,
+    half,
+    curl,
+    sweep: 0.13 * sin(p.phase + v * 3.7) * v,
+    hook: p.hook * smooth(0.62, 1, v) + p.lean * (0.13 * distal + 0.07 * distal * distal),
+    shoulder: smooth(0.18, 0.62, v) * (1 - 0.62 * smooth(0.72, 1, v)),
+    arch: Math.exp(-wrinkle * wrinkle),
+    tip: distal,
+    give: smooth(0.42, 0.97, v) * (0.63 + 0.37 * sin(6 * v + p.phase)),
+    basal: 1 - smooth(0.36, 0.6, v),
+    outer: smooth(0.6, 0.81, v),
+    nick: 0.098 * smooth(0.049, 0, Math.abs(p.notch - v)) + 0.18 * smooth(0.026, 0, Math.abs(p.split - v)),
+  }
+}
+
+// Estimate the chord error on both rolled margins before allocating the
+// mesh. Subdivide only where the blade needs it. Keep this topology for
+// the entire night so a surface lock and its previous-frame exposure agree.
+export function refine(p, lines) {
+  const fine = [lines[0]]
+  for (let i = 1; i < lines.length; i++) {
+    const a = lines[i - 1],
+      b = lines[i]
+    const mid = section(p, (a.v + b.v) / 2)
+    let error = 0
+    for (const x of [-1, 1]) {
+      const l = fold(p, a, x),
+        r = fold(p, b, x),
+        m = fold(p, mid, x)
+      error = Math.max(
+        error,
+        Math.hypot(m.across - (l.across + r.across) / 2, m.height - (l.height + r.height) / 2)
+      )
     }
-  })
+    // Close to the apex the widening of a *packed* tip can be much faster
+    // than on the free margin. Sample there even on a very narrow lance.
+    const cuts = Math.max(
+      p.j && b.v > 0.91 ? (b.v === 1 ? 5 : 2) : 1,
+      Math.min(b.v === 1 ? 7 : 4, Math.ceil(Math.sqrt(error / (p.j ? 0.011 : 0.025))))
+    )
+    if (cuts > 1) {
+      b.inserts = []
+      for (let j = 1; j < cuts; j++) {
+        const u = b.v === 1 ? 1 - (1 - j / cuts) ** 2 : j / cuts
+        const extra = section(p, mix(a.v, b.v, u))
+        b.inserts.push(extra)
+        fine.push(extra)
+      }
+    }
+    fine.push(b)
+  }
+  return fine
 }
 
 export function fold(p, line, x) {
   const { phase, twist } = p
   const { v, half } = line
   const edge = Math.abs(x)
-  const wave = 0.047 * sin(19 * v + 4 * x + phase) + 0.025 * sin(33 * v + x * 6 + phase)
+  const wave = 0.043 * sin(19 * v + 4 * x + phase) + 0.021 * sin(33 * v + x * 6 + phase)
   const ripple = 0.017 * sin(x * 18 + 4 * v + phase) + 0.026 * sin(x * 10 + phase + v)
-  const rolled = (line.curl + 0.38 * line.arch * p.flare) * Math.max(0, x * p.flank) ** 3
+  const rolled = (line.curl + 0.35 * line.arch * p.flare) * Math.max(0, x * p.flank) ** 3
   const nick = line.nick * Math.max(0, -x * p.flank) ** 6
   const bias = (p.bias * (0.85 + 0.53 * sin(7 * v + phase)) + p.lean * line.tip * 0.44) * x
   const across = half * x * (1 + bias + wave * edge * v - rolled * 0.43 - nick)
   // The reserve length is in shallow accordion folds. The midrib stays stiff.
   const ribs = x * (15 + 3.2 * sin(phase)) + v * (3.4 + p.hook * 9) + phase + 0.65 * sin(6 * v + 4 * x)
+  const seam = (x - p.flank * (0.56 + 0.26 * sin(5 * v + phase) + 0.18 * (v - p.foldAt))) / 0.22
   const pleat =
     half *
     (p.j ? 0.058 : 0.023) *
@@ -158,9 +202,10 @@ export function fold(p, line, x) {
     (0.175 * x * x +
       (twist * v + line.tip * 0.74 * p.lean) * x +
       ripple +
-      (wave + 0.026 * sin(61 * v + 5 * x - phase)) * edge ** 3 +
+      (wave + 0.016 * sin(48 * v + 5 * x - phase)) * edge ** 3 +
+      line.give * p.skew * (0.21 * x + 0.12 * x * x) +
       rolled * (p.bias > 0 ? 1 : -1) +
-      0.115 * line.arch * sin(7 * x + phase + 11 * v) * edge +
+      line.arch * (0.105 * sin(7 * x + phase + 11 * v) * edge + 0.19 * p.skew * Math.exp(-seam * seam) * edge) +
       0.031 * sin(6 * x + phase - v * 3))
   return { across, height, pleat }
 }
@@ -175,11 +220,19 @@ export function trace(p, age, flex, lines, visit, last = lines.length - 1) {
   const size = ((0.72 + 0.128 * swelling + 0.152 * open) * p.len) / (lines.length - 1)
   let r = 1.17 - 0.177 * p.j,
     z = -0.88 + p.j * 0.27
-  const row = { open, flank: p.flank }
-  for (let i = 0; i <= last; i++) {
-    const l = lines[i],
-      v = l.v
-    const loosen = smooth(p.start - 4 + 7 * v, p.end - 3.5 + 5 * v, age)
+  const row = { open, flank: p.flank, leftBend: 0, rightBend: 0, leftDrag: 0, rightDrag: 0 }
+  const sag = (p.sag || 0) * open
+  // The margins hang first. The supporting rib relaxes only once
+  // longitudinal growth slows and the tip is no longer under tension.
+  const relaxed = sag * (0.12 + 0.88 * smooth(p.end - 2, p.end + 9, age))
+  const loosenAt = (v) => smooth(p.start - 4 + 7 * v, p.end - 3.5 + 5 * v, age)
+  const bendAt = (l, u) =>
+    mix(l.budAngle * (0.75 + 0.25 * swelling), l.openAngle, u) +
+    flex * l.v * (0.62 + 0.38 * l.v) -
+    (p.held || 0) * l.shoulder +
+    relaxed * l.tip * l.tip
+  function place(i, l, r, z, loosen, sd, cd) {
+    const v = l.v
     const held = margin
       ? margin[0].held * l.basal + margin[1].held * (1 - l.basal - l.outer) + margin[2].held * l.outer
       : 0
@@ -191,21 +244,27 @@ export function trace(p, age, flex, lines, visit, last = lines.length - 1) {
     const release = smooth(p.start + 9 * v - p.lead, p.end - 10 + 8 * v - p.lead, age)
     row.billow = l.arch * release * (1 - release) * (p.j ? 1.12 : 0.34)
     row.crease = crease * l.shoulder
-    row.inverseWidth = 1 / (l.half + 0.003)
-    const bend =
-      mix(l.budAngle * (0.75 + 0.25 * swelling), l.openAngle, loosen) +
-      flex * v * (0.62 + 0.38 * v) -
-      (p.held || 0) * l.shoulder
-    row.sd = sin(bend)
-    row.cd = cos(bend)
-    if (i) {
-      r += size * row.sd
-      z += size * row.cd
+    if (margin) {
+      const mid = 1 - l.basal - l.outer
+      row.leftBend = margin[0].left * l.basal + margin[1].left * mid + margin[2].left * l.outer
+      row.rightBend = margin[0].right * l.basal + margin[1].right * mid + margin[2].right * l.outer
+      row.leftDrag = margin[0].leftDrag * l.basal + margin[1].leftDrag * mid + margin[2].leftDrag * l.outer
+      row.rightDrag = margin[0].rightDrag * l.basal + margin[1].rightDrag * mid + margin[2].rightDrag * l.outer
     }
+    row.sag = sag * l.give
+    row.tipTuck = l.tip * (0.11 + 0.3 * p.flare) * (1 - 0.56 * open)
+    row.lean = p.lean * l.tip
+    row.inverseWidth = 1 / (l.half + 0.003)
+    row.sd = sd
+    row.cd = cd
     const angle = p.a + l.sweep + loosen * l.hook + (1 - open) * v * 0.21 + strain * v * 0.29
     row.ca = cos(angle)
     row.sa = sin(angle)
-    row.width = mix(Math.min(1.27, (0.15 + 0.44 * Math.max(0, r)) / (l.half + 0.04)), 1, open)
+    // A soft limit lets the contracting shoulders run into the tip
+    // without a corner where the packed width meets the free width.
+    const width = (0.15 + 0.22 * (r + Math.sqrt(r * r + 0.033))) / (l.half + 0.04)
+    const packed = width / Math.sqrt(Math.sqrt(1 + (width / 1.19) ** 4))
+    row.width = mix(packed + l.tip * (Math.sqrt(packed * 1.19) - packed) * 0.56, 1, open)
     row.strain = strain * l.shoulder + row.billow * p.lean * 0.57
     row.hinge = p.flank * held * l.shoulder
     // Extension propagates from the base. Packing temporarily keeps slack
@@ -222,19 +281,40 @@ export function trace(p, age, flex, lines, visit, last = lines.length - 1) {
     row.right = 1 / Math.max(0.25, r * (p.right - drift))
     visit(i, l, row)
   }
+  for (let i = 0; i <= last; i++) {
+    const l = lines[i],
+      loosen = loosenAt(l.v),
+      bend = bendAt(l, loosen)
+    const sd = sin(bend),
+      cd = cos(bend)
+    if (i) {
+      r += size * sd
+      z += size * cd
+    }
+    // Inserted rows follow the same midrib segments as the moving dew,
+    // but evaluate their own tangents, curl and transverse folds.
+    if (l.inserts)
+      for (const sub of l.inserts) {
+        const back = (l.v - sub.v) * size * (lines.length - 1)
+        const u = loosenAt(sub.v),
+          a = bendAt(sub, u)
+        place(i, sub, r - back * sd, z - back * cd, u, sin(a), cos(a))
+      }
+    place(i, l, r, z, loosen, sd, cd)
+  }
 }
 
 export function tension(row, across) {
   return clamp(row.tension + across * (0.41 * row.strain - row.hinge))
 }
 
-export function vertex(row, across, height, out, pleat = 0) {
+export function vertex(row, across, height, out, pleat = 0, taut = tension(row, across)) {
   const side = across * row.inverseWidth * row.flank
-  const ridge = Math.max(0, 1 - 3.45 * Math.abs(side - 0.69))
+  const ridge = smooth(0.37, 0, Math.abs(side - 0.69))
   let w = across * row.width * (1 + 0.38 * row.strain * across + row.billow * side * 0.27)
-  const overlap = smooth(0.55, 1.19, Math.abs(w) * (w < 0 ? row.left : row.right))
+  const overlap = smooth(0.44, 1.31, Math.abs(w) * (w < 0 ? row.left : row.right))
   w *= 1 - 0.168 * overlap
-  const slack = pleat * (1 - 0.84 * tension(row, across))
+  const slack = pleat * (1 - 0.84 * taut)
   const buckle = w * side * (0.56 * row.billow + row.crease * (1.82 * ridge * ridge - 0.4))
   const natural =
     (height + slack) * row.width +
@@ -243,9 +323,13 @@ export function vertex(row, across, height, out, pleat = 0) {
     w * (1.34 * row.strain + 1.9 * row.hinge)
   // A crowded whorl closes like overlapping scales. On contact one lip
   // lifts while its neighbour yields on the underside.
-  const cup = mix(natural, 0.38 * w, overlap * 0.78)
-  const r = Math.max(0.025, row.r - row.cd * cup)
-  const slide = w * row.strain * 0.82
+  const rim = smooth(0.21, 1.1, Math.abs(side)) * Math.abs(w)
+  const pressure = w < 0 ? row.leftBend : row.rightBend
+  const drag = w < 0 ? row.leftDrag : row.rightDrag
+  const cup = mix(natural, 0.34 * w, overlap * 0.65) + rim * (pressure - 0.37 * row.sag)
+  const radius = row.r - row.cd * cup - 0.025
+  const r = 0.025 + 0.5 * (radius + Math.sqrt(radius * radius + 0.002))
+  const slide = w * (row.strain * 0.82 + row.lean * 0.59) + drag * rim - row.tipTuck * rim
   return out.set(
     (r + row.sd * slide) * row.ca - w * row.sa,
     (r + row.sd * slide) * row.sa + w * row.ca,
@@ -281,7 +365,21 @@ export function canopy(seed) {
       // Compare the chord at each section with the width of both folded
       // margins. The outer end of the seam has a longer lever arm.
       const span = (0.9 * width) / (0.19 + 1.35 * v)
-      return { span: span * span, pinned: null, slipped: false, velocity: 0, held: 0, crease: 0 }
+      return {
+        span: span * span,
+        pinned: null,
+        slipped: false,
+        velocity: 0,
+        held: 0,
+        crease: 0,
+        compression: 0,
+        speed: 0,
+        shear: 0,
+        left: 0,
+        right: 0,
+        leftDrag: 0,
+        rightDrag: 0,
+      }
     })
     p.held = 0
     p.slipped = false
@@ -300,12 +398,21 @@ export function canopy(seed) {
 const extension = (petal, age) => smooth(petal.start - 2.1, petal.end - 2.2, age)
 
 function peel(petal, peer, age) {
-  const chord = (petal.arm - peer.arm) ** 2 + petal.chord * petal.arm * peer.arm
-  for (const m of petal.margin) {
-    if (m.slipped && !m.velocity && !m.held) continue
-    let load = 0
+  const offset = petal.arm - peer.arm
+  const chord = offset ** 2 + petal.chord * petal.arm * peer.arm
+  for (let i = 0; i < petal.margin.length; i++) {
+    const m = petal.margin[i]
+    if (m.slipped && !m.velocity && !m.held && !m.compression && !m.speed && !m.shear) continue
+    let load = 0,
+      squeeze = 0
     if (!m.slipped) {
       const gap = chord / m.span
+      squeeze = 0.105 * smooth(1.04, 0.51, gap) * smooth(petal.start - 3, petal.start + 5, age)
+      // Static friction follows the relative extension of this pair. The
+      // tangential displacement is limited by the remaining contact area.
+      const limit = 0.113 * smooth(1.02, 0.69, gap)
+      m.shear = clamp(m.shear + 0.64 * (offset - (m.last ?? offset)), -limit, limit)
+      m.last = offset
       if (gap > 0.76 && m.pinned === null) m.pinned = petal.angle - 0.16 * peer.angle
       if (m.pinned !== null) {
         const strain = Math.max(0, petal.angle - 0.16 * peer.angle - m.pinned)
@@ -320,6 +427,21 @@ function peel(petal, peer, age) {
     m.held += m.velocity / FPS
     if (!m.slipped) m.crease += (Math.max(0, m.held - 0.018) - m.crease) * (3.2 / FPS)
     if (m.slipped && Math.abs(m.held) + Math.abs(m.velocity) < 1e-6) m.velocity = m.held = 0
+    m.speed += (108 * (squeeze + 0.64 * load - m.compression) - 7.4 * m.speed) / FPS
+    m.compression += m.speed / FPS
+    if (m.slipped) {
+      m.shear *= 0.83
+      if (Math.abs(m.shear) < 1e-6) m.shear = 0
+      if (Math.abs(m.compression) + Math.abs(m.speed) < 1e-6) m.speed = m.compression = 0
+    }
+    // One edge bends up while the edge above yields. The midrib and
+    // untouched side remain free. Rebuild both reactions each tick.
+    const left = petal.flank > 0 ? m : peer.margin[i]
+    const right = petal.flank > 0 ? peer.margin[i] : m
+    left.right += m.compression
+    right.left -= m.compression
+    left.rightDrag -= petal.flank * m.shear
+    right.leftDrag += petal.flank * m.shear
   }
   petal.held = petal.margin[1].held
   petal.slipped = petal.margin[1].slipped
@@ -337,11 +459,13 @@ export function bendPetals(f, p, drops) {
   const { petals, pairs } = canopy
   const near = smooth(10, 4.5, p.moth.pos.distanceTo(f.pos) / f.scale) * f.open
   if (age < -3 || (canopy.settled && !p.env.wind && !near)) return
-  const local = p.moth.pos.clone().sub(f.pos).applyQuaternion(f.q.clone().invert())
+  const inverse = f.q.clone().invert()
+  const local = p.moth.pos.clone().sub(f.pos).applyQuaternion(inverse)
   const wash = near * (0.044 - 0.027 * p.moth.support) * (0.6 + 0.4 * cos(wingPhase(p.t)))
   const swelling = 0.75 + 0.25 * smooth(-3, 27, age)
   // Wind projected on each blade. Its base remains fixed to the floral tube.
-  const gust = V(2.7, 0, -5.7).normalize().applyQuaternion(f.q.clone().invert())
+  const gust = V(2.7, 0, -5.7).normalize().applyQuaternion(inverse)
+  const gravity = V(0, -1, 0).applyQuaternion(inverse)
   for (const petal of petals) {
     const opening = extension(petal, age)
     petal.arm = 1.17 - 0.177 * petal.j + petal.len * (0.126 + 0.36 * opening)
@@ -350,6 +474,10 @@ export function bendPetals(f, p, drops) {
     const wind = p.env.wind * (gust.x * petal.ca + gust.y * petal.sa - gust.z * 0.71)
     petal.force = (0.17 * wind * opening + wash * adjacency - petal.flex) * petal.stiffness
     petal.pressure = 0
+    const shoulder = petal.inclination + petal.spread * 0.93 + petal.flex
+    const radial = gravity.x * petal.ca + gravity.y * petal.sa
+    petal.sag = 0.56 * petal.droop * (cos(shoulder) * radial - sin(shoulder) * gravity.z)
+    for (const m of petal.margin) m.left = m.right = m.leftDrag = m.rightDrag = 0
   }
   if (drops)
     for (const drop of drops) {
@@ -378,13 +506,14 @@ export function bendPetals(f, p, drops) {
     inner.pressure = Math.max(inner.pressure, pressure)
     pair.contact = true
   }
-  let still = age > 69 && !p.env.wind && !near
+  let still = age > 77 && !p.env.wind && !near
   for (const petal of petals) {
     peel(petal, petals[petal.neighbor], age)
     petal.pressure = Math.max(petal.pressure, Math.max(0, petal.held) * 6)
     petal.speed += (petal.force - 4.8 * petal.speed) / FPS
     petal.flex += petal.speed / FPS
-    if (still && (Math.abs(petal.speed) > 0.00002 || petal.margin.some((m) => m.velocity))) still = false
+    if (still && (Math.abs(petal.speed) > 0.00002 || petal.margin.some((m) => m.velocity || m.speed || m.shear)))
+      still = false
   }
   canopy.settled = still
   canopy.revision++
