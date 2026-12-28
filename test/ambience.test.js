@@ -5,7 +5,7 @@ import { END, FPS, Night, sample, V } from '../src/simulation.js'
 import { flightSound, joinLoop, petalBrush, soundscape } from '../src/ambience.js'
 import { framing } from '../src/camera.js'
 import { Chorus } from '../src/chorus.js'
-import { leafScreen, locate, sites } from '../src/acoustics.js'
+import { leafScreen, locate, petalScreen, reflection, sites } from '../src/acoustics.js'
 
 function lens(z) {
   const camera = new PerspectiveCamera()
@@ -15,28 +15,32 @@ function lens(z) {
   return camera
 }
 
-test('a held clock still has swells, quiet gaps and more frog calls at night', () => {
-  function count(dark, disturbance) {
+const isFrog = ({ offset }) => (offset >= 4 && offset < 14) || offset >= 18
+
+test('a held clock has independent quiet gaps and a larger night chorus', () => {
+  function count(dark, lamp) {
     const group = new Chorus(528)
-    let high = 0, low = 1, frogs = 0
+    let gaps = 0, frogs = 0, fern = 0
     const songs = new Set()
     for (let i = 0; i < 3000; i++) {
-      const { calls, insects } = group.update(i / 5, dark, disturbance)
-      high = Math.max(insects, high)
-      low = Math.min(insects, low)
+      const { calls, levels } = group.update(i / 5, { dark, lamp })
+      if (levels.palm < 0.25 && levels.wall > 0.7) gaps++
       for (const note of calls) {
-        assert.ok(note.offset >= 0 && note.offset < 14)
+        assert.ok(note.offset >= 0 && note.offset < 21)
+        assert.ok(sites[note.site])
         songs.add(note.offset)
-        if (note.offset >= 4) frogs++
+        if (isFrog(note)) frogs++
+        if (note.site === 'fern') fern++
       }
     }
-    assert.ok(low < 0.25 && high > 0.5)
-    return { frogs, songs }
+    return { frogs, songs, gaps, fern }
   }
   const late = count(1, 0)
-  assert.equal(late.songs.size, 14)
+  assert.equal(late.songs.size, 21)
+  assert.ok(late.gaps > 10)
   assert.ok(late.frogs > 4 * count(0, 0).frogs)
-  assert.ok(late.frogs > count(1, 1).frogs)
+  const bright = count(1, 1)
+  assert.ok(bright.fern < late.fern / 3 && bright.frogs > late.frogs / 2)
 })
 
 test('a frog may get one quieter reply across the garden but missed calls never pile up', () => {
@@ -44,23 +48,120 @@ test('a frog may get one quieter reply across the garden but missed calls never 
   let heard = 0
   for (let i = 0; i < 1800; i++) {
     const now = i / 10
-    const { calls } = group.update(now, 1, 0)
-    if (!group.reply || !calls.some((c) => c.offset >= 4)) continue
-    const first = calls.find((c) => c.offset >= 4)
-    const { at } = group.reply
+    const { calls } = group.update(now, { dark: 1 })
+    const first = calls.find(isFrog)
+    if (!group.reply || !first) continue
+    const { at, animal } = group.reply
     assert.ok(at > now + 0.8 && at < now + 2.4)
-    const second = group.update(at, 1, 0).calls.find((c) => c.offset >= 4)
+    const response = group.update(at, { dark: 1 })
+    const second = response.calls.find(isFrog)
     if (second) {
       assert.notEqual(first.site, second.site)
       assert.ok(second.gain < first.gain)
       heard++
-    } else assert.ok(at > group.hush && at < group.hush + group.duration)
+    } else assert.ok(response.levels[animal.site] <= 0.5)
     assert.equal(group.reply, null)
-    assert.equal(group.update(at, 1, 0).calls.length, 0)
+    assert.equal(group.update(at, { dark: 1 }).calls.length, 0)
     i = Math.ceil(at * 10)
   }
   assert.ok(heard > 3)
-  assert.ok(group.update(3600, 1, 0).calls.length <= 2)
+  assert.deepEqual(group.update(3600, { dark: 1 }).calls, [])
+})
+
+test('a gust silences nearby insects in sequence while distant calls keep their own clocks', () => {
+  const still = new Chorus(528)
+  const windy = new Chorus(528)
+  windy.startle('shrub', 0.2, 3.3)
+  windy.startle('stem', 0.7, 5.8)
+  const returnCalls = []
+  const far = (note) => isFrog(note) || note.site === 'fern'
+  let heardFar = 0
+  for (let i = 0; i <= 180; i++) {
+    const now = i / 10
+    const a = still.update(now, { dark: 1 })
+    const b = windy.update(now, { dark: 1, gust: now > 0 && now < 3 ? 1 : 0 })
+    assert.deepEqual(a.calls.filter(far), b.calls.filter(far))
+    heardFar += b.calls.filter(far).length
+    assert.equal(a.levels.wall, b.levels.wall)
+    if (i === 4) assert.ok(b.levels.shrub < 0.1 && b.levels.stem > 0.65)
+    if (i >= 7 && i <= 30) assert.ok(b.levels.shrub < 0.1 && b.levels.stem < 0.1)
+    for (const call of b.calls) {
+      if (call.site !== 'shrub' && call.site !== 'stem') continue
+      if (!returnCalls.some((c) => c.site === call.site)) returnCalls.push({ ...call, now })
+    }
+  }
+  assert.ok(heardFar > 0)
+  assert.deepEqual(returnCalls.map((c) => c.site), ['shrub', 'stem'])
+  assert.ok(returnCalls[0].now > 3 && returnCalls[1].now > returnCalls[0].now)
+  assert.ok(returnCalls.every((c) => c.offset === 1 && c.gain < 0.17))
+})
+
+test('a long slow-motion gust preserves the gap between the first cricket and its neighbour', () => {
+  const group = new Chorus(528)
+  const first = new Map()
+  for (let i = 0; i <= 190; i++) {
+    const now = i / 10
+    if (i === 9) group.startle('shrub', now, 3.3)
+    if (i === 28) group.startle('stem', now, 5.8)
+    const { calls } = group.update(now, { dark: 1, gust: i < 130 ? 0.8 : 0 })
+    for (const { site } of calls) {
+      if (i >= 28 && (site === 'shrub' || site === 'stem') && !first.has(site)) first.set(site, now)
+    }
+  }
+  assert.ok(first.get('shrub') >= 13)
+  assert.ok(first.get('stem') - first.get('shrub') >= 0.7)
+})
+
+test('slow wind delays a tentative call and a seek discards that response', () => {
+  const group = new Chorus(214)
+  group.startle('shrub', 0.2, 3.3)
+  for (let i = 1; i < 100; i++) {
+    const { levels, calls } = group.update(i / 10, { dark: 1, gust: 0.8 })
+    assert.ok(!calls.some((c) => c.site === 'shrub'))
+    if (i >= 3) assert.ok(levels.shrub < 0.1)
+  }
+  assert.ok(group.patches.shrub.probe)
+  group.clear()
+  const after = group.update(10.4, { dark: 1 })
+  assert.ok(!group.patches.shrub.probe)
+  assert.ok(!after.calls.some((c) => c.site === 'shrub'))
+})
+
+test('the exposed fern falls silent at the lamp threshold and recovers despite wind elsewhere', () => {
+  const group = new Chorus(528)
+  group.update(0, { dark: 1, lamp: 0.79 })
+  assert.equal(group.quiet('fern', 0), false)
+  for (let i = 1; i <= 60; i++) {
+    const now = i / 10
+    const { calls, levels } = group.update(now, { dark: 1, lamp: 0.8 })
+    assert.ok(group.quiet('fern', now) && levels.fern < 0.1)
+    assert.ok(!group.quiet('shrub', now) && !group.quiet('wall', now))
+    assert.ok(!calls.some((note) => note.site === 'fern'))
+  }
+  const heard = []
+  for (let i = 61; i < 76; i++) {
+    const { calls } = group.update(i / 10, { dark: 1, lamp: 0.32, gust: 1 })
+    heard.push(...calls.filter((note) => note.site === 'fern'))
+  }
+  assert.equal(heard.length, 1)
+  assert.ok(heard[0].offset >= 14 && heard[0].offset <= 17)
+})
+
+test('the flying moth quiets the fern only when it actually approaches the second flower', () => {
+  const night = new Night()
+  const group = new Chorus(78)
+  const camera = lens(30)
+  for (const t of [76, 84, 92, 93]) {
+    const p = sample(night.seek(t * FPS))
+    const scene = soundscape(p, camera, 30, true, p.step - 1)
+    const { levels } = group.update(t, scene)
+    if (t < 92) assert.ok(!group.patches.fern.probe)
+    else {
+      assert.ok(group.patches.fern.probe && levels.fern < 0.1)
+      assert.equal(group.patches.fern.onset, 92)
+      assert.ok(!group.patches.shrub.probe)
+    }
+  }
 })
 
 test('the garden changes at night and a paused gust leaves only a quiet background', () => {
@@ -87,7 +188,7 @@ test('a late gust fades out even if the clock stops at its peak', () => {
   assert.ok(last.env.gust > 0.9)
   const waiting = soundscape(last, camera, 30, true, 0)
   assert.equal(waiting.leaves, calm.leaves)
-  assert.equal(waiting.disturbance, calm.disturbance)
+  assert.equal(waiting.gust, calm.gust)
 })
 
 test('wings follow the lens, get louder up close and soften when the moth lands', () => {
@@ -171,6 +272,36 @@ test('only intervening leaves muffle a sound, and the clear path follows blade m
   assert.ok(locate(camera, target, [blade.update()]).cutoff < clear.cutoff)
   group.position.z = -12
   assert.deepEqual(locate(camera, target, [blade.update()]), clear)
+})
+
+test('petals filter sound arriving through the flower, following the same blade as it opens', () => {
+  const night = new Night()
+  const flower = sample(night.seek(25 * FPS)).flowers[0]
+  const index = flower.canopy.petals.findIndex((p) => p.j === 2)
+  const screen = petalScreen(flower, flower.canopy.petals[index])
+  const camera = lens(1)
+  camera.position.copy(screen.center).addScaledVector(screen.normal, 2)
+  camera.lookAt(screen.center)
+  camera.updateMatrixWorld()
+  const outside = screen.center.clone().addScaledVector(screen.normal, -2)
+  const clear = locate(camera, outside)
+  const closed = locate(camera, outside, [screen])
+  assert.ok(closed.cutoff < clear.cutoff && closed.gain < clear.gain)
+  const open = sample(night.seek(65 * FPS)).flowers[0]
+  petalScreen(open, open.canopy.petals[index], screen)
+  assert.deepEqual(locate(camera, outside, [screen]), clear)
+})
+
+test('a wall reflection takes the extra path to that wall from both source and listener', () => {
+  const ear = V(0, 0, 30)
+  const panel = V(-245, 26, -169)
+  const bounce = (s, p) => reflection(s, panel, panel.distanceTo(p), s.distanceTo(p))
+  const close = bounce(sites.wall, ear)
+  const far = bounce(sites.wood, ear)
+  assert.ok(close.gain > far.gain && close.gain < 0.1)
+  assert.ok(close.delay > 0 && far.delay < 0.04 && close.delay < far.delay)
+  assert.deepEqual(bounce(ear, sites.wall), close)
+  assert.notEqual(bounce(sites.wall, V(0, 0, -30)).gain, close.gain)
 })
 
 test('a skipped frame still sounds the actual dew impact once, while seeking is silent', () => {
